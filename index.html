@@ -574,7 +574,15 @@
       const y = new Date(ms).getFullYear();
       return { sortKey: String(y), label: `Năm ${y}` };
     }
-    function tripDurationMin(t) { return Math.max(1, ((t.ended_at || Date.now()) - t.started_at) / 60000); }
+    function isTripLive(t) {
+      if (!t || !t.is_active) return false;
+      const lastActivity = t.ended_at || t.started_at;
+      return (Date.now() - lastActivity) < 5 * 60 * 1000;
+    }
+    function tripDurationMin(t) {
+      const endMs = isTripLive(t) ? Date.now() : (t.ended_at || t.started_at);
+      return Math.max(1, (endMs - t.started_at) / 60000);
+    }
 
     function setMobileView(view) {
       document.body.setAttribute('data-mobile-view', view);
@@ -662,13 +670,14 @@
       filtered.forEach(t => {
         const div = document.createElement('div');
         div.className = 'trip-item' + (selectedTrip && selectedTrip.id === t.id ? ' active' : '');
+        const live = isTripLive(t);
         const km = ((Number(t.distance_meters) || 0) / 1000).toFixed(2);
-        const endStr = t.ended_at ? fmtTime(t.ended_at) : 'Đang đi';
+        const endStr = live ? 'Đang đi' : (t.ended_at ? fmtTime(t.ended_at) : fmtTime(t.started_at));
         const durMin = Math.round(tripDurationMin(t));
         div.innerHTML = `
           <div class="trip-top">
             <span class="trip-title">${fmtDate(t.started_at)} • ${fmtTime(t.started_at)} - ${endStr}</span>
-            <span class="${t.is_active ? 'pill-live' : 'pill-done'}">${t.is_active ? '● ĐANG CHẠY' : t.device_id}</span>
+            <span class="${live ? 'pill-live' : 'pill-done'}">${live ? '● ĐANG CHẠY' : t.device_id}</span>
           </div>
           <div class="trip-meta">
             <span>📏 ${km} km</span>
@@ -726,7 +735,7 @@
       }
       if (segStartIdx !== null && points.length > 0) flushSegment(points.length - 1);
 
-      if (!trip.is_active && trip.ended_at) {
+      if (!isTripLive(trip) && trip.ended_at) {
         const nextTrip = allTrips
           .filter(t => t.device_id === trip.device_id && t.started_at > trip.ended_at)
           .sort((a, b) => a.started_at - b.started_at)[0];
@@ -781,7 +790,7 @@
       L.circleMarker([startPt.lat, startPt.lng], { radius: 8, color: '#16a34a', fillColor: '#4ade80', fillOpacity: 1 })
         .bindPopup(`<b>Bắt đầu</b><br>${fmtTime(startPt.recorded_at)}`).addTo(routeLayerGroup);
       L.circleMarker([endPt.lat, endPt.lng], { radius: 8, color: '#dc2626', fillColor: '#f87171', fillOpacity: 1 })
-        .bindPopup(`<b>${trip.is_active ? 'Vị trí hiện tại' : 'Kết thúc'}</b><br>${fmtTime(endPt.recorded_at)} • ${Math.round(endPt.speed_kmh || 0)} km/h`)
+        .bindPopup(`<b>${isTripLive(trip) ? 'Vị trí hiện tại' : 'Kết thúc'}</b><br>${fmtTime(endPt.recorded_at)} • ${Math.round(endPt.speed_kmh || 0)} km/h`)
         .addTo(routeLayerGroup);
 
       setTimeout(() => {
