@@ -1,0 +1,985 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <meta name="apple-mobile-web-app-title" content="Hành Trình Xe" />
+  <meta name="theme-color" content="#0f172a" />
+  <title>Hành Trình Xe — Dashboard</title>
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 100 100%22><rect width=%22100%22 height=%22100%22 rx=%2222%22 fill=%22%230284c7%22/><text y=%22.9em%22 x=%2210%22 font-size=%2272%22>🚗</text></svg>" />
+  <link rel="apple-touch-icon" href="data:image/svg+xml,<svg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 180 180%22><rect width=%22180%22 height=%22180%22 rx=%2238%22 fill=%22%230284c7%22/><text y=%22126%22 x=%2228%22 font-size=%22110%22>🚗</text></svg>" />
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
+  <style>
+    :root {
+      --bg: #0f172a;
+      --panel: #1e293b;
+      --panel-hover: #273549;
+      --border: #334155;
+      --text: #f8fafc;
+      --muted: #94a3b8;
+      --accent: #38bdf8;
+      --green: #22c55e;
+      --red: #ef4444;
+      --amber: #f59e0b;
+      --purple: #c084fc;
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; -webkit-tap-highlight-color: transparent; }
+    html, body {
+      height: 100%;
+      width: 100%;
+      overflow: hidden;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+    }
+    body {
+      display: flex;
+      flex-direction: column;
+      padding-top: env(safe-area-inset-top);
+      padding-bottom: env(safe-area-inset-bottom);
+    }
+
+    header {
+      background: var(--panel);
+      border-bottom: 1px solid var(--border);
+      padding: 10px 14px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      flex-wrap: wrap;
+      z-index: 20;
+    }
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      font-weight: 700;
+      font-size: 16px;
+    }
+    .brand span.badge {
+      font-size: 11px;
+      background: rgba(56, 189, 248, 0.15);
+      color: var(--accent);
+      padding: 2px 8px;
+      border-radius: 999px;
+      border: 1px solid rgba(56, 189, 248, 0.3);
+    }
+    .header-actions {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      flex-wrap: wrap;
+    }
+    button, input, select {
+      font-family: inherit;
+      font-size: 13px;
+      border-radius: 8px;
+      border: 1px solid var(--border);
+      background: #0f172a;
+      color: var(--text);
+      padding: 7px 11px;
+      outline: none;
+    }
+    button { cursor: pointer; font-weight: 600; }
+    button:active { transform: scale(0.98); }
+    .btn-primary { background: #0284c7; border-color: #0284c7; }
+    .btn-green { background: #16a34a; border-color: #16a34a; }
+    .btn-amber { background: #b45309; border-color: #d97706; }
+    .btn-ghost { background: #334155; border-color: #475569; }
+    .btn-danger { background: #991b1b; border-color: #b91c1c; }
+
+    .layout {
+      flex: 1;
+      display: grid;
+      grid-template-columns: 390px 1fr;
+      min-height: 0;
+    }
+    .sidebar {
+      background: var(--panel);
+      border-right: 1px solid var(--border);
+      display: flex;
+      flex-direction: column;
+      min-height: 0;
+    }
+    .period-tabs {
+      display: grid;
+      grid-template-columns: repeat(4, 1fr);
+      gap: 6px;
+      padding: 10px 12px 0;
+    }
+    .period-tab {
+      background: var(--bg);
+      border: 1px solid var(--border);
+      color: var(--muted);
+      font-size: 12px;
+      padding: 7px 4px;
+      text-align: center;
+      border-radius: 8px;
+      cursor: pointer;
+      font-weight: 600;
+    }
+    .period-tab.active {
+      background: rgba(56, 189, 248, 0.18);
+      border-color: var(--accent);
+      color: var(--accent);
+    }
+
+    .stats-grid {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 8px;
+      padding: 10px 12px;
+      border-bottom: 1px solid var(--border);
+    }
+    .stat-card {
+      background: var(--bg);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 9px 10px;
+    }
+    .stat-label { font-size: 11px; color: var(--muted); }
+    .stat-value { font-size: 16px; font-weight: 700; margin-top: 2px; color: var(--accent); }
+
+    .filters {
+      display: flex;
+      gap: 8px;
+      padding: 10px 12px;
+      border-bottom: 1px solid var(--border);
+    }
+    .filters input { flex: 1; min-width: 0; }
+
+    .trip-list {
+      flex: 1;
+      overflow-y: auto;
+      -webkit-overflow-scrolling: touch;
+      padding: 10px 12px;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+    .trip-item {
+      background: var(--bg);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 11px 12px;
+      cursor: pointer;
+    }
+    .trip-item.active { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
+    .trip-top {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      margin-bottom: 5px;
+      gap: 8px;
+    }
+    .trip-title { font-weight: 600; font-size: 13.5px; }
+    .trip-meta { font-size: 12px; color: var(--muted); display: flex; gap: 10px; flex-wrap: wrap; }
+    .pill-live { color: var(--green); font-size: 11px; font-weight: 700; }
+    .pill-done { color: var(--muted); font-size: 11px; }
+
+    .map-area {
+      position: relative;
+      display: flex;
+      flex-direction: column;
+      min-height: 0;
+    }
+    #map { flex: 1; width: 100%; min-height: 220px; }
+    .map-bar {
+      background: rgba(15, 23, 42, 0.97);
+      border-top: 1px solid var(--border);
+      padding: 10px 12px;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+    .map-bar-top {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+    .trip-detail-text { font-size: 13px; font-weight: 600; color: #f8fafc; }
+    .trip-metrics-grid {
+      display: grid;
+      grid-template-columns: repeat(6, minmax(90px, 1fr));
+      gap: 6px;
+    }
+    .metric-box {
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 6px 8px;
+    }
+    .metric-label { font-size: 10.5px; color: var(--muted); }
+    .metric-val { font-size: 13px; font-weight: 700; color: #f8fafc; margin-top: 2px; }
+    .metric-val.accent { color: var(--accent); }
+    .metric-val.amber { color: var(--amber); }
+    .metric-val.purple { color: var(--purple); }
+
+    /* Mobile bottom nav */
+    .mobile-nav {
+      display: none;
+      background: var(--panel);
+      border-top: 1px solid var(--border);
+      grid-template-columns: repeat(3, 1fr);
+      padding: 6px 8px;
+      gap: 6px;
+    }
+    .mobile-nav-btn {
+      background: transparent;
+      border: 1px solid transparent;
+      color: var(--muted);
+      padding: 8px 4px;
+      border-radius: 10px;
+      font-size: 12.5px;
+      font-weight: 600;
+      text-align: center;
+    }
+    .mobile-nav-btn.active {
+      background: rgba(56, 189, 248, 0.16);
+      border-color: rgba(56, 189, 248, 0.4);
+      color: var(--accent);
+    }
+
+    /* Modals & Auth Lock */
+    .modal-backdrop {
+      position: fixed;
+      inset: 0;
+      background: rgba(2, 6, 23, 0.86);
+      display: none;
+      align-items: center;
+      justify-content: center;
+      z-index: 9999;
+      padding: 16px;
+    }
+    .modal-backdrop.open { display: flex; }
+    .modal {
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: 16px;
+      width: 100%;
+      max-width: 440px;
+      padding: 20px;
+      max-height: 88vh;
+      display: flex;
+      flex-direction: column;
+    }
+    .modal.modal-wide { max-width: 740px; }
+    .modal h2 { font-size: 17px; margin-bottom: 10px; }
+    .field { margin-bottom: 12px; }
+    .field label { display: block; font-size: 12px; color: var(--muted); margin-bottom: 4px; }
+    .field input { width: 100%; font-size: 15px; padding: 10px 12px; }
+    .modal-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 12px; }
+    .status-line { font-size: 12.5px; color: var(--amber); margin-top: 6px; min-height: 18px; }
+
+    /* Analytics */
+    .analytics-tabs { display: flex; gap: 8px; margin-bottom: 12px; }
+    .analytics-tab {
+      flex: 1; padding: 8px; background: var(--bg); border: 1px solid var(--border);
+      border-radius: 8px; color: var(--muted); font-weight: 600; cursor: pointer; text-align: center;
+    }
+    .analytics-tab.active { background: #0284c7; border-color: #38bdf8; color: #fff; }
+    .analytics-summary { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; margin-bottom: 12px; }
+    .analytics-list { overflow-y: auto; flex: 1; display: flex; flex-direction: column; gap: 8px; }
+    .analytics-row { background: var(--bg); border: 1px solid var(--border); border-radius: 10px; padding: 10px 12px; }
+    .analytics-row-head { display: flex; justify-content: space-between; margin-bottom: 5px; font-size: 14px; font-weight: 600; }
+    .analytics-row-meta { font-size: 12px; color: var(--muted); display: flex; gap: 12px; flex-wrap: wrap; margin-bottom: 6px; }
+    .bar-track { height: 7px; background: #1e293b; border-radius: 999px; overflow: hidden; }
+    .bar-fill { height: 100%; background: linear-gradient(90deg, #0284c7, #38bdf8); border-radius: 999px; }
+
+    @media (max-width: 1100px) {
+      .trip-metrics-grid { grid-template-columns: repeat(3, 1fr); }
+    }
+    @media (max-width: 820px) {
+      .desktop-only { display: none !important; }
+      .layout { display: flex; flex-direction: column; }
+      .sidebar, .map-area { flex: 1; width: 100%; border-right: none; }
+      body[data-mobile-view="list"] .map-area { display: none; }
+      body[data-mobile-view="map"] .sidebar { display: none; }
+      .mobile-nav { display: grid; }
+      .analytics-summary { grid-template-columns: 1fr 1fr; }
+    }
+  </style>
+</head>
+<body data-mobile-view="list">
+  <header>
+    <div class="brand">
+      🚗 Hành Trình Xe
+      <span class="badge" id="modeBadge">Đang kết nối...</span>
+    </div>
+    <div class="header-actions">
+      <button class="btn-amber desktop-only" id="btnOpenAnalytics">📊 Thống kê</button>
+      <button class="btn-primary" id="btnRefresh">↻</button>
+      <label style="font-size:12px;color:var(--muted);display:flex;align-items:center;gap:4px;cursor:pointer;">
+        <input type="checkbox" id="chkAutoRefresh" /> Live 5s
+      </label>
+      <button class="btn-ghost" id="btnOpenSettings">⚙</button>
+    </div>
+  </header>
+
+  <div class="layout">
+    <aside class="sidebar">
+      <div class="period-tabs" id="periodTabs">
+        <div class="period-tab active" data-period="all">Tất cả</div>
+        <div class="period-tab" data-period="week">Tuần này</div>
+        <div class="period-tab" data-period="month">Tháng này</div>
+        <div class="period-tab" data-period="year">Năm nay</div>
+      </div>
+
+      <div class="stats-grid">
+        <div class="stat-card">
+          <div class="stat-label">Số chuyến</div>
+          <div class="stat-value" id="statTrips">0</div>
+        </div>
+        <div class="stat-card">
+          <div class="stat-label">Tổng quãng đường</div>
+          <div class="stat-value" id="statDistance">0 km</div>
+        </div>
+        <div class="stat-card">
+          <div class="stat-label">Tổng thời gian lái</div>
+          <div class="stat-value" id="statDuration">0 phút</div>
+        </div>
+        <div class="stat-card">
+          <div class="stat-label">Tốc độ tối đa</div>
+          <div class="stat-value" id="statMaxSpeed">0 km/h</div>
+        </div>
+      </div>
+
+      <div class="filters">
+        <input type="date" id="filterDate" title="Lọc theo ngày" />
+        <input type="text" id="filterDevice" placeholder="Tên xe..." />
+      </div>
+
+      <div class="trip-list" id="tripList">
+        <div style="color:var(--muted);font-size:13px;padding:12px;">Đang tải danh sách chuyến đi...</div>
+      </div>
+    </aside>
+
+    <main class="map-area">
+      <div id="map"></div>
+      <div class="map-bar">
+        <div class="map-bar-top">
+          <div class="trip-detail-text" id="selectedTripInfo">Chọn một chuyến đi để xem lộ trình</div>
+          <div style="display:flex;gap:6px;">
+            <button class="btn-green" id="btnDownloadGpx" disabled>⬇ GPX</button>
+            <button class="btn-danger" id="btnDeleteRemote" disabled>🗑</button>
+          </div>
+        </div>
+        <div class="trip-metrics-grid">
+          <div class="metric-box">
+            <div class="metric-label">Tốc độ TB</div>
+            <div class="metric-val accent" id="mAvgSpeed">—</div>
+          </div>
+          <div class="metric-box">
+            <div class="metric-label">Tốc độ tối đa</div>
+            <div class="metric-val" id="mMaxSpeed">—</div>
+          </div>
+          <div class="metric-box">
+            <div class="metric-label">Số lần dừng</div>
+            <div class="metric-val amber" id="mStopCount">—</div>
+          </div>
+          <div class="metric-box">
+            <div class="metric-label">TG dừng xe</div>
+            <div class="metric-val amber" id="mStopTime">—</div>
+          </div>
+          <div class="metric-box">
+            <div class="metric-label">Số lần đỗ</div>
+            <div class="metric-val purple" id="mParkCount">—</div>
+          </div>
+          <div class="metric-box">
+            <div class="metric-label">TG đỗ xe</div>
+            <div class="metric-val purple" id="mParkTime">—</div>
+          </div>
+        </div>
+      </div>
+    </main>
+  </div>
+
+  <!-- Mobile Bottom Navigation (iPhone) -->
+  <nav class="mobile-nav">
+    <button class="mobile-nav-btn active" id="navList">📋 Chuyến đi</button>
+    <button class="mobile-nav-btn" id="navMap">🗺 Bản đồ</button>
+    <button class="mobile-nav-btn" id="navStats">📊 Thống kê</button>
+  </nav>
+
+  <!-- First-time Password Lock Modal (keeps secret out of public HTML) -->
+  <div class="modal-backdrop" id="authModal">
+    <div class="modal">
+      <h2>🔒 Nhập mật khẩu xem lịch sử xe</h2>
+      <p style="font-size:13px;color:var(--muted);margin-bottom:14px;">
+        Chỉ cần nhập 1 lần duy nhất — trình duyệt sẽ tự lưu an toàn trên thiết bị của bạn.
+      </p>
+      <div class="field">
+        <label>Mật khẩu bí mật (x-app-secret)</label>
+        <input type="password" id="authSecretInput" placeholder="Nhập mật khẩu của bạn..." autocomplete="current-password" />
+      </div>
+      <div class="status-line" id="authStatus"></div>
+      <div class="modal-actions">
+        <button class="btn-primary" id="btnAuthUnlock" style="width:100%;padding:11px;">Mở khóa & Xem lịch sử</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Analytics Modal -->
+  <div class="modal-backdrop" id="analyticsModal">
+    <div class="modal modal-wide">
+      <h2>📊 Thống kê Tuần / Tháng / Năm</h2>
+      <div class="analytics-tabs" id="analyticsTabs">
+        <div class="analytics-tab active" data-group="week">Theo Tuần</div>
+        <div class="analytics-tab" data-group="month">Theo Tháng</div>
+        <div class="analytics-tab" data-group="year">Theo Năm</div>
+      </div>
+      <div class="analytics-summary" id="analyticsSummary"></div>
+      <div class="analytics-list" id="analyticsList"></div>
+      <div class="modal-actions">
+        <button class="btn-ghost" id="btnCloseAnalytics">Đóng</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Settings Modal -->
+  <div class="modal-backdrop" id="settingsModal">
+    <div class="modal">
+      <h2>⚙ Cài đặt kết nối</h2>
+      <div class="field">
+        <label>Supabase Project URL</label>
+        <input type="text" id="cfgUrl" />
+      </div>
+      <div class="field">
+        <label>Supabase Anon Public Key</label>
+        <input type="text" id="cfgKey" />
+      </div>
+      <div class="field">
+        <label>Mật khẩu bí mật (x-app-secret)</label>
+        <input type="password" id="cfgSecret" />
+      </div>
+      <div class="status-line" id="cfgStatus"></div>
+      <div class="modal-actions">
+        <button class="btn-danger" id="btnLogout" style="margin-right:auto;">🔒 Khóa</button>
+        <button class="btn-ghost" id="btnCloseSettings">Đóng</button>
+        <button class="btn-primary" id="btnSaveSettings">Lưu</button>
+      </div>
+    </div>
+  </div>
+
+  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+  <script>
+    const STORAGE_KEY = 'cartriplogger_hosted_cfg_v1';
+    const PUBLIC_SUPABASE_URL = 'https://oupcxubhfpatezrbnlfu.supabase.co';
+    const PUBLIC_SUPABASE_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6Im91cGN4dWJoZnBhdGV6cmJubGZ1Iiwicm9sZSI6ImFub24iLCJpYXQiOjE3OTU5NTk2MDYsImV4cCI6MjExMTUzNTYwNn0.W7_sGRgSVRpcZ4P2OnjBKHnd-4eBieqg9tVVyVkN8y0';
+
+    let allTrips = [];
+    let selectedTrip = null;
+    let selectedPoints = [];
+    let autoRefreshTimer = null;
+    let activePeriod = 'all';
+    let activeAnalyticsGroup = 'week';
+
+    const googleStreetLayer = L.tileLayer('https://mt{s}.google.com/vt/lyrs=m&x={x}&y={y}&z={z}&hl=vi', {
+      subdomains: ['0', '1', '2', '3'], maxZoom: 20, maxNativeZoom: 20, attribution: '&copy; Google Maps'
+    });
+    const googleHybridLayer = L.tileLayer('https://mt{s}.google.com/vt/lyrs=y&x={x}&y={y}&z={z}&hl=vi', {
+      subdomains: ['0', '1', '2', '3'], maxZoom: 20, maxNativeZoom: 20, attribution: '&copy; Google Satellite'
+    });
+    const cartoStreetLayer = L.tileLayer('https://{s}.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}{r}.png', {
+      subdomains: 'abcd', maxZoom: 20, maxNativeZoom: 19, attribution: '&copy; OpenStreetMap &copy; CARTO'
+    });
+
+    const map = L.map('map', { center: [21.0285, 105.8542], zoom: 13, maxZoom: 20, layers: [googleStreetLayer] });
+    L.control.layers({
+      'Đường phố (Google)': googleStreetLayer,
+      'Vệ tinh + Tên đường': googleHybridLayer,
+      'Tối giản (CARTO)': cartoStreetLayer
+    }).addTo(map);
+    const routeLayerGroup = L.layerGroup().addTo(map);
+
+    function getConfig() {
+      try {
+        const saved = JSON.parse(localStorage.getItem(STORAGE_KEY) || '{}');
+        return {
+          url: saved.url || PUBLIC_SUPABASE_URL,
+          key: saved.key || PUBLIC_SUPABASE_KEY,
+          secret: saved.secret || ''
+        };
+      } catch {
+        return { url: PUBLIC_SUPABASE_URL, key: PUBLIC_SUPABASE_KEY, secret: '' };
+      }
+    }
+
+    function saveConfig(cfg) {
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(cfg));
+    }
+
+    function headers(cfg) {
+      return {
+        'apikey': cfg.key,
+        'Authorization': `Bearer ${cfg.key}`,
+        'x-app-secret': cfg.secret,
+        'Content-Type': 'application/json'
+      };
+    }
+
+    function fmtDate(ms) { return new Date(ms).toLocaleDateString('vi-VN', { day: '2-digit', month: '2-digit', year: 'numeric' }); }
+    function fmtTime(ms) { return new Date(ms).toLocaleTimeString('vi-VN', { hour: '2-digit', minute: '2-digit' }); }
+    function fmtDuration(totalMinutes) {
+      const mins = Math.round(totalMinutes);
+      if (mins < 60) return `${mins} phút`;
+      const h = Math.floor(mins / 60);
+      const m = mins % 60;
+      return m > 0 ? `${h}g ${m}p` : `${h} giờ`;
+    }
+    function fmtSeconds(sec) {
+      const s = Math.round(sec);
+      if (s <= 0) return '0 giây';
+      if (s < 60) return `${s} giây`;
+      const m = Math.floor(s / 60);
+      const remS = s % 60;
+      if (m < 60) return remS > 0 ? `${m}p ${remS}s` : `${m} phút`;
+      const h = Math.floor(m / 60);
+      const remM = m % 60;
+      return remM > 0 ? `${h}g ${remM}p` : `${h} giờ`;
+    }
+    function haversineMeters(lat1, lon1, lat2, lon2) {
+      const R = 6371000;
+      const toRad = (deg) => deg * Math.PI / 180;
+      const dLat = toRad(lat2 - lat1);
+      const dLon = toRad(lon2 - lon1);
+      const a = Math.sin(dLat / 2) ** 2 + Math.cos(toRad(lat1)) * Math.cos(toRad(lat2)) * Math.sin(dLon / 2) ** 2;
+      return 2 * R * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+    }
+    function getStartOfWeek(d) {
+      const dt = new Date(d);
+      const day = dt.getDay();
+      dt.setDate(dt.getDate() + (day === 0 ? -6 : 1 - day));
+      dt.setHours(0, 0, 0, 0);
+      return dt;
+    }
+    function getIsoWeekKey(ms) {
+      const start = getStartOfWeek(new Date(ms));
+      const end = new Date(start);
+      end.setDate(start.getDate() + 6);
+      return { sortKey: start.toISOString().slice(0, 10), label: `Tuần ${fmtDate(start.getTime()).slice(0, 5)} – ${fmtDate(end.getTime())}` };
+    }
+    function getMonthKey(ms) {
+      const d = new Date(ms);
+      const y = d.getFullYear();
+      const m = String(d.getMonth() + 1).padStart(2, '0');
+      return { sortKey: `${y}-${m}`, label: `Tháng ${m}/${y}` };
+    }
+    function getYearKey(ms) {
+      const y = new Date(ms).getFullYear();
+      return { sortKey: String(y), label: `Năm ${y}` };
+    }
+    function tripDurationMin(t) { return Math.max(1, ((t.ended_at || Date.now()) - t.started_at) / 60000); }
+
+    function setMobileView(view) {
+      document.body.setAttribute('data-mobile-view', view);
+      document.getElementById('navList').classList.toggle('active', view === 'list');
+      document.getElementById('navMap').classList.toggle('active', view === 'map');
+      if (view === 'map') {
+        setTimeout(() => map.invalidateSize(), 120);
+      }
+    }
+
+    async function loadTripsFromCloud() {
+      const cfg = getConfig();
+      if (!cfg.secret) {
+        document.getElementById('authModal').classList.add('open');
+        document.getElementById('modeBadge').textContent = '🔒 Đã khóa';
+        return;
+      }
+      document.getElementById('modeBadge').textContent = 'Đang tải...';
+      try {
+        const res = await fetch(`${cfg.url.replace(/\/$/, '')}/rest/v1/trips?select=*&order=started_at.desc&limit=1000`, {
+          headers: headers(cfg)
+        });
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        allTrips = await res.json();
+        document.getElementById('modeBadge').textContent = '☁ Online';
+        renderTrips();
+      } catch (err) {
+        document.getElementById('modeBadge').textContent = '⚠ Lỗi';
+        document.getElementById('tripList').innerHTML =
+          `<div style="color:#f87171;padding:12px;font-size:13px;">Không tải được dữ liệu: ${err.message}.</div>`;
+      }
+    }
+
+    async function loadPointsForTrip(trip) {
+      const cfg = getConfig();
+      const res = await fetch(
+        `${cfg.url.replace(/\/$/, '')}/rest/v1/trip_points?trip_id=eq.${encodeURIComponent(trip.id)}&select=*&order=recorded_at.asc`,
+        { headers: headers(cfg) }
+      );
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      selectedPoints = await res.json();
+      drawRoute(trip, selectedPoints);
+    }
+
+    function filterTripsList() {
+      const dateVal = document.getElementById('filterDate').value;
+      const devVal = document.getElementById('filterDevice').value.trim().toLowerCase();
+      const now = new Date();
+      const weekStartMs = getStartOfWeek(now).getTime();
+      const monthStartMs = new Date(now.getFullYear(), now.getMonth(), 1).getTime();
+      const yearStartMs = new Date(now.getFullYear(), 0, 1).getTime();
+
+      return allTrips.filter(t => {
+        if (devVal && !(t.device_id || '').toLowerCase().includes(devVal)) return false;
+        if (dateVal) {
+          const d = new Date(t.started_at);
+          const ds = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+          if (ds !== dateVal) return false;
+        } else {
+          if (activePeriod === 'week' && t.started_at < weekStartMs) return false;
+          if (activePeriod === 'month' && t.started_at < monthStartMs) return false;
+          if (activePeriod === 'year' && t.started_at < yearStartMs) return false;
+        }
+        return true;
+      });
+    }
+
+    function renderTrips() {
+      const filtered = filterTripsList();
+      document.getElementById('statTrips').textContent = filtered.length;
+      const totalKm = filtered.reduce((s, t) => s + (Number(t.distance_meters) || 0), 0) / 1000;
+      const totalMin = filtered.reduce((s, t) => s + tripDurationMin(t), 0);
+      const maxSpd = filtered.reduce((m, t) => Math.max(m, Number(t.max_speed_kmh) || 0), 0);
+      document.getElementById('statDistance').textContent = `${totalKm.toFixed(1)} km`;
+      document.getElementById('statDuration').textContent = fmtDuration(totalMin);
+      document.getElementById('statMaxSpeed').textContent = `${Math.round(maxSpd)} km/h`;
+
+      const listEl = document.getElementById('tripList');
+      if (filtered.length === 0) {
+        listEl.innerHTML = `<div style="color:var(--muted);padding:12px;font-size:13px;">Chưa có chuyến đi nào.</div>`;
+        return;
+      }
+
+      listEl.innerHTML = '';
+      filtered.forEach(t => {
+        const div = document.createElement('div');
+        div.className = 'trip-item' + (selectedTrip && selectedTrip.id === t.id ? ' active' : '');
+        const km = ((Number(t.distance_meters) || 0) / 1000).toFixed(2);
+        const endStr = t.ended_at ? fmtTime(t.ended_at) : 'Đang đi';
+        const durMin = Math.round(tripDurationMin(t));
+        div.innerHTML = `
+          <div class="trip-top">
+            <span class="trip-title">${fmtDate(t.started_at)} • ${fmtTime(t.started_at)} - ${endStr}</span>
+            <span class="${t.is_active ? 'pill-live' : 'pill-done'}">${t.is_active ? '● ĐANG CHẠY' : t.device_id}</span>
+          </div>
+          <div class="trip-meta">
+            <span>📏 ${km} km</span>
+            <span>⏱ ${fmtDuration(durMin)}</span>
+            <span>🚀 TB ${Math.round(t.avg_speed_kmh || 0)} km/h</span>
+            <span>⚡ Max ${Math.round(t.max_speed_kmh || 0)} km/h</span>
+          </div>
+        `;
+        div.onclick = async () => {
+          selectedTrip = t;
+          renderTrips();
+          setMobileView('map');
+          document.getElementById('selectedTripInfo').textContent = 'Đang tải lộ trình...';
+          try {
+            await loadPointsForTrip(t);
+          } catch (e) {
+            document.getElementById('selectedTripInfo').textContent = `Lỗi tải điểm GPS: ${e.message}`;
+          }
+        };
+        listEl.appendChild(div);
+      });
+    }
+
+    function analyzeTripStopsAndParks(trip, points) {
+      let stopCount = 0, stopSec = 0, parkCount = 0, parkSec = 0;
+      const stopEvents = [], parkEvents = [];
+      let segStartIdx = null;
+
+      function flushSegment(endIdx) {
+        if (segStartIdx === null) return;
+        const startPt = points[segStartIdx];
+        const endPt = points[endIdx];
+        const durSec = (endPt.recorded_at - startPt.recorded_at) / 1000;
+        if (durSec >= 180) {
+          parkCount += 1; parkSec += durSec;
+          parkEvents.push({ lat: startPt.lat, lng: startPt.lng, startMs: startPt.recorded_at, durSec });
+        } else if (durSec >= 10) {
+          stopCount += 1; stopSec += durSec;
+          stopEvents.push({ lat: startPt.lat, lng: startPt.lng, startMs: startPt.recorded_at, durSec });
+        }
+        segStartIdx = null;
+      }
+
+      for (let i = 1; i < points.length; i++) {
+        const p0 = points[i - 1], p1 = points[i];
+        const dtSec = Math.max(0, (p1.recorded_at - p0.recorded_at) / 1000);
+        const distM = haversineMeters(p0.lat, p0.lng, p1.lat, p1.lng);
+        const derivedSpeed = dtSec > 0 ? (distM / dtSec) * 3.6 : 0;
+        const isStationary = ((Number(p1.speed_kmh) || 0) < 2.5 && derivedSpeed < 2.5) || (distM < 12 && dtSec >= 10);
+        if (isStationary) {
+          if (segStartIdx === null) segStartIdx = i - 1;
+        } else {
+          flushSegment(i - 1);
+        }
+      }
+      if (segStartIdx !== null && points.length > 0) flushSegment(points.length - 1);
+
+      if (!trip.is_active && trip.ended_at) {
+        const nextTrip = allTrips
+          .filter(t => t.device_id === trip.device_id && t.started_at > trip.ended_at)
+          .sort((a, b) => a.started_at - b.started_at)[0];
+        if (nextTrip) {
+          const gapSec = (nextTrip.started_at - trip.ended_at) / 1000;
+          if (gapSec >= 180 && gapSec <= 86400) {
+            parkCount += 1; parkSec += gapSec;
+            const lastPt = points[points.length - 1];
+            if (lastPt) parkEvents.push({ lat: lastPt.lat, lng: lastPt.lng, startMs: trip.ended_at, durSec: gapSec, postTrip: true });
+          }
+        }
+      }
+      return { stopCount, stopSec, parkCount, parkSec, stopEvents, parkEvents };
+    }
+
+    function drawRoute(trip, points) {
+      routeLayerGroup.clearLayers();
+      const km = ((Number(trip.distance_meters) || 0) / 1000).toFixed(2);
+      const durMin = Math.round(tripDurationMin(trip));
+      const endStr = trip.ended_at ? fmtTime(trip.ended_at) : 'Đang đi';
+      document.getElementById('selectedTripInfo').textContent =
+        `${trip.device_id} • ${fmtDate(trip.started_at)} (${fmtTime(trip.started_at)} – ${endStr}) • ${km} km`;
+
+      const analysis = analyzeTripStopsAndParks(trip, points);
+      const avgSpeed = Number(trip.avg_speed_kmh) || (durMin > 0 ? ((Number(trip.distance_meters) || 0) / 1000) / (durMin / 60) : 0);
+      document.getElementById('mAvgSpeed').textContent = `${avgSpeed.toFixed(1)} km/h`;
+      document.getElementById('mMaxSpeed').textContent = `${Math.round(trip.max_speed_kmh || 0)} km/h`;
+      document.getElementById('mStopCount').textContent = `${analysis.stopCount} lần`;
+      document.getElementById('mStopTime').textContent = fmtSeconds(analysis.stopSec);
+      document.getElementById('mParkCount').textContent = `${analysis.parkCount} lần`;
+      document.getElementById('mParkTime').textContent = fmtSeconds(analysis.parkSec);
+
+      document.getElementById('btnDownloadGpx').disabled = points.length === 0;
+      document.getElementById('btnDeleteRemote').disabled = false;
+      if (points.length === 0) return;
+
+      const latlngs = points.map(p => [p.lat, p.lng]);
+      const poly = L.polyline(latlngs, { color: '#38bdf8', weight: 5, opacity: 0.95 }).addTo(routeLayerGroup);
+
+      analysis.stopEvents.forEach((ev, idx) => {
+        L.circleMarker([ev.lat, ev.lng], { radius: 6, color: '#d97706', fillColor: '#fbbf24', fillOpacity: 0.95 })
+          .bindPopup(`<b>Dừng xe #${idx + 1}</b><br>Lúc ${fmtTime(ev.startMs)} • ${fmtSeconds(ev.durSec)}`)
+          .addTo(routeLayerGroup);
+      });
+      analysis.parkEvents.forEach((ev, idx) => {
+        L.circleMarker([ev.lat, ev.lng], { radius: 7, color: '#9333ea', fillColor: '#c084fc', fillOpacity: 0.95 })
+          .bindPopup(`<b>Đỗ xe #${idx + 1}</b>${ev.postTrip ? ' (sau chuyến)' : ''}<br>Lúc ${fmtTime(ev.startMs)} • ${fmtSeconds(ev.durSec)}`)
+          .addTo(routeLayerGroup);
+      });
+
+      const startPt = points[0], endPt = points[points.length - 1];
+      L.circleMarker([startPt.lat, startPt.lng], { radius: 8, color: '#16a34a', fillColor: '#4ade80', fillOpacity: 1 })
+        .bindPopup(`<b>Bắt đầu</b><br>${fmtTime(startPt.recorded_at)}`).addTo(routeLayerGroup);
+      L.circleMarker([endPt.lat, endPt.lng], { radius: 8, color: '#dc2626', fillColor: '#f87171', fillOpacity: 1 })
+        .bindPopup(`<b>${trip.is_active ? 'Vị trí hiện tại' : 'Kết thúc'}</b><br>${fmtTime(endPt.recorded_at)} • ${Math.round(endPt.speed_kmh || 0)} km/h`)
+        .addTo(routeLayerGroup);
+
+      setTimeout(() => {
+        map.invalidateSize();
+        map.fitBounds(poly.getBounds(), { padding: [36, 36] });
+      }, 120);
+    }
+
+    function renderAnalytics() {
+      const groups = new Map();
+      allTrips.forEach(t => {
+        const keyObj = activeAnalyticsGroup === 'week' ? getIsoWeekKey(t.started_at) :
+          activeAnalyticsGroup === 'month' ? getMonthKey(t.started_at) : getYearKey(t.started_at);
+        if (!groups.has(keyObj.sortKey)) {
+          groups.set(keyObj.sortKey, { sortKey: keyObj.sortKey, label: keyObj.label, trips: 0, distanceKm: 0, durationMin: 0, maxSpeed: 0 });
+        }
+        const g = groups.get(keyObj.sortKey);
+        g.trips += 1;
+        g.distanceKm += (Number(t.distance_meters) || 0) / 1000;
+        g.durationMin += tripDurationMin(t);
+        g.maxSpeed = Math.max(g.maxSpeed, Number(t.max_speed_kmh) || 0);
+      });
+      const rows = Array.from(groups.values()).sort((a, b) => b.sortKey.localeCompare(a.sortKey));
+      const totalKm = allTrips.reduce((s, t) => s + (Number(t.distance_meters) || 0) / 1000, 0);
+      const totalMin = allTrips.reduce((s, t) => s + tripDurationMin(t), 0);
+      const avgSpdAll = totalMin > 0 ? totalKm / (totalMin / 60) : 0;
+      const maxSpd = allTrips.reduce((m, t) => Math.max(m, Number(t.max_speed_kmh) || 0), 0);
+
+      document.getElementById('analyticsSummary').innerHTML = `
+        <div class="stat-card"><div class="stat-label">Tổng chuyến</div><div class="stat-value">${allTrips.length}</div></div>
+        <div class="stat-card"><div class="stat-label">Tổng quãng đường</div><div class="stat-value">${totalKm.toFixed(1)} km</div></div>
+        <div class="stat-card"><div class="stat-label">Tốc độ TB</div><div class="stat-value">${Math.round(avgSpdAll)} km/h</div></div>
+        <div class="stat-card"><div class="stat-label">Tốc độ tối đa</div><div class="stat-value">${Math.round(maxSpd)} km/h</div></div>
+      `;
+
+      const listEl = document.getElementById('analyticsList');
+      if (rows.length === 0) {
+        listEl.innerHTML = `<div style="color:var(--muted);padding:16px;text-align:center;">Chưa có dữ liệu thống kê.</div>`;
+        return;
+      }
+      const maxDist = Math.max(...rows.map(r => r.distanceKm), 0.1);
+      listEl.innerHTML = rows.map(r => {
+        const pct = Math.max(4, Math.round((r.distanceKm / maxDist) * 100));
+        const periodAvgSpeed = r.durationMin > 0 ? Math.round(r.distanceKm / (r.durationMin / 60)) : 0;
+        return `
+          <div class="analytics-row">
+            <div class="analytics-row-head">
+              <span>${r.label}</span>
+              <span style="color:var(--accent);">${r.distanceKm.toFixed(2)} km</span>
+            </div>
+            <div class="analytics-row-meta">
+              <span>🚗 ${r.trips} chuyến</span>
+              <span>⏱ ${fmtDuration(r.durationMin)}</span>
+              <span>🚀 TB ${periodAvgSpeed} km/h</span>
+              <span>⚡ Max ${Math.round(r.maxSpeed)} km/h</span>
+            </div>
+            <div class="bar-track"><div class="bar-fill" style="width:${pct}%"></div></div>
+          </div>
+        `;
+      }).join('');
+    }
+
+    function downloadGpx() {
+      if (!selectedTrip || selectedPoints.length === 0) return;
+      const lines = [
+        '<?xml version="1.0" encoding="UTF-8"?>',
+        '<gpx version="1.1" creator="CarTripLogger" xmlns="http://www.topografix.com/GPX/1/1">',
+        '  <trk>', `    <name>${selectedTrip.device_id} ${fmtDate(selectedTrip.started_at)}</name>`, '    <trkseg>'
+      ];
+      selectedPoints.forEach(p => {
+        lines.push(`      <trkpt lat="${p.lat}" lon="${p.lng}"><ele>${(p.altitude || 0).toFixed(1)}</ele><time>${new Date(p.recorded_at).toISOString()}</time></trkpt>`);
+      });
+      lines.push('    </trkseg>', '  </trk>', '</gpx>');
+      const blob = new Blob([lines.join('\n')], { type: 'application/gpx+xml' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `Trip_${selectedTrip.device_id}_${new Date(selectedTrip.started_at).toISOString().slice(0, 16).replace(/[:T]/g, '_')}.gpx`;
+      a.click();
+      URL.revokeObjectURL(url);
+    }
+
+    async function deleteSelectedTrip() {
+      if (!selectedTrip) return;
+      if (!confirm('Xóa chuyến đi này trên Cloud?')) return;
+      const cfg = getConfig();
+      const res = await fetch(`${cfg.url.replace(/\/$/, '')}/rest/v1/trips?id=eq.${encodeURIComponent(selectedTrip.id)}`, {
+        method: 'DELETE', headers: headers(cfg)
+      });
+      if (res.ok) {
+        selectedTrip = null; selectedPoints = []; routeLayerGroup.clearLayers();
+        document.getElementById('selectedTripInfo').textContent = 'Đã xóa chuyến đi';
+        document.getElementById('btnDownloadGpx').disabled = true;
+        document.getElementById('btnDeleteRemote').disabled = true;
+        loadTripsFromCloud();
+      }
+    }
+
+    // Events
+    document.getElementById('navList').onclick = () => setMobileView('list');
+    document.getElementById('navMap').onclick = () => setMobileView('map');
+    document.getElementById('navStats').onclick = () => { renderAnalytics(); document.getElementById('analyticsModal').classList.add('open'); };
+    document.getElementById('btnOpenAnalytics').onclick = () => { renderAnalytics(); document.getElementById('analyticsModal').classList.add('open'); };
+    document.getElementById('btnCloseAnalytics').onclick = () => document.getElementById('analyticsModal').classList.remove('open');
+    document.getElementById('btnRefresh').onclick = loadTripsFromCloud;
+    document.getElementById('btnDownloadGpx').onclick = downloadGpx;
+    document.getElementById('btnDeleteRemote').onclick = deleteSelectedTrip;
+    document.getElementById('filterDate').onchange = renderTrips;
+    document.getElementById('filterDevice').oninput = renderTrips;
+
+    document.querySelectorAll('#periodTabs .period-tab').forEach(tab => {
+      tab.onclick = () => {
+        document.querySelectorAll('#periodTabs .period-tab').forEach(t => t.classList.remove('active'));
+        tab.classList.add('active');
+        activePeriod = tab.dataset.period;
+        document.getElementById('filterDate').value = '';
+        renderTrips();
+      };
+    });
+    document.querySelectorAll('#analyticsTabs .analytics-tab').forEach(tab => {
+      tab.onclick = () => {
+        document.querySelectorAll('#analyticsTabs .analytics-tab').forEach(t => t.classList.remove('active'));
+        tab.classList.add('active');
+        activeAnalyticsGroup = tab.dataset.group;
+        renderAnalytics();
+      };
+    });
+
+    document.getElementById('chkAutoRefresh').onchange = (e) => {
+      if (autoRefreshTimer) clearInterval(autoRefreshTimer);
+      if (e.target.checked) {
+        autoRefreshTimer = setInterval(async () => {
+          await loadTripsFromCloud();
+          if (selectedTrip) {
+            const updated = allTrips.find(t => t.id === selectedTrip.id);
+            if (updated) { selectedTrip = updated; await loadPointsForTrip(selectedTrip); }
+          }
+        }, 5000);
+      }
+    };
+
+    // Auth modal unlock
+    async function unlockWithSecret() {
+      const secret = document.getElementById('authSecretInput').value.trim();
+      const statusEl = document.getElementById('authStatus');
+      if (!secret) { statusEl.textContent = 'Vui lòng nhập mật khẩu.'; return; }
+      statusEl.textContent = 'Đang kiểm tra...';
+      const cfg = { ...getConfig(), secret };
+      try {
+        const res = await fetch(`${cfg.url.replace(/\/$/, '')}/rest/v1/trips?select=id&limit=1`, { headers: headers(cfg) });
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        saveConfig(cfg);
+        document.getElementById('authModal').classList.remove('open');
+        statusEl.textContent = '';
+        await loadTripsFromCloud();
+      } catch (e) {
+        statusEl.textContent = `Kết nối thất bại: ${e.message}`;
+      }
+    }
+    document.getElementById('btnAuthUnlock').onclick = unlockWithSecret;
+    document.getElementById('authSecretInput').onkeydown = (e) => { if (e.key === 'Enter') unlockWithSecret(); };
+
+    // Settings modal
+    const settingsModal = document.getElementById('settingsModal');
+    document.getElementById('btnOpenSettings').onclick = () => {
+      const cfg = getConfig();
+      document.getElementById('cfgUrl').value = cfg.url;
+      document.getElementById('cfgKey').value = cfg.key;
+      document.getElementById('cfgSecret').value = cfg.secret;
+      document.getElementById('cfgStatus').textContent = '';
+      settingsModal.classList.add('open');
+    };
+    document.getElementById('btnCloseSettings').onclick = () => settingsModal.classList.remove('open');
+    document.getElementById('btnLogout').onclick = () => {
+      localStorage.removeItem(STORAGE_KEY);
+      allTrips = []; selectedTrip = null; selectedPoints = [];
+      routeLayerGroup.clearLayers();
+      settingsModal.classList.remove('open');
+      document.getElementById('authSecretInput').value = '';
+      document.getElementById('authModal').classList.add('open');
+    };
+    document.getElementById('btnSaveSettings').onclick = async () => {
+      const cfg = {
+        url: document.getElementById('cfgUrl').value.trim().replace(/\/$/, ''),
+        key: document.getElementById('cfgKey').value.trim(),
+        secret: document.getElementById('cfgSecret').value.trim()
+      };
+      if (!cfg.url || !cfg.key || !cfg.secret) {
+        document.getElementById('cfgStatus').textContent = 'Vui lòng nhập đủ 3 thông tin.';
+        return;
+      }
+      saveConfig(cfg);
+      settingsModal.classList.remove('open');
+      await loadTripsFromCloud();
+    };
+
+    // Init
+    loadTripsFromCloud();
+  </script>
+</body>
+</html>
