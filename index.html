@@ -463,6 +463,9 @@
             <button class="btn-speed" data-speed="4">4x</button>
           </div>
           <input type="range" class="playback-slider" id="playbackSlider" min="0" max="100" value="0" disabled />
+          <label style="font-size:11.5px;color:var(--muted);display:flex;align-items:center;gap:4px;cursor:pointer;white-space:nowrap;">
+            <input type="checkbox" id="chkSnapRoad" checked /> 🛣 Bám đường
+          </label>
           <div class="playback-live-info" id="playbackLiveInfo">Sẵn sàng</div>
         </div>
         <div class="trip-metrics-grid">
@@ -571,6 +574,8 @@
     let allTrips = [];
     let selectedTrip = null;
     let selectedPoints = [];
+    let rawSelectedPoints = [];
+    const snappedCache = new Map();
     let autoRefreshTimer = null;
     let activePeriod = 'all';
     let activeAnalyticsGroup = 'week';
@@ -712,6 +717,199 @@
       }
     }
 
+    // Filter out extreme single-point GPS spikes (>120m jump & immediate return or >200 km/h)
+    function filterGpsOutliers(points) {
+      if (points.length < 3) return points;
+      const clean = [points[0]];
+      for (let i = 1; i < points.length - 1; i++) {
+        const prev = clean[clean.length - 1];
+        const curr = points[i];
+        const next = points[i + 1];
+        const dPrev = haversineMeters(prev.lat, prev.lng, curr.lat, curr.lng);
+        const dNext = haversineMeters(curr.lat, curr.lng, next.lat, next.lng);
+        const dSkip = haversineMeters(prev.lat, prev.lng, next.lat, next.lng);
+        const dtPrev = Math.max(1, (curr.recorded_at - prev.recorded_at) / 1000);
+        const impliedKmh = (dPrev / dtPrev) * 3.6;
+        // Drop sudden triangle spike off-road or impossible speed spike
+        if ((dPrev > 120 && dNext > 120 && dSkip < Math.min(dPrev, dNext) * 0.65) || impliedKmh > 220) {
+          continue;
+        }
+        clean.push(curr);
+      }
+      clean.push(points[points.length - 1]);
+      return clean;
+    }
+
+    async function matchChunkWithOsrm(chunk) {
+      const coords = chunk.map(p => `${p.lng.toFixed(6)},${p.lat.toFixed(6)}`).join(';');
+      const radiuses = chunk.map(() => '45').join(';');
+      const endpoints = [
+        `https://router.project-osrm.org/match/v1/driving/${coords}?overview=full&geometries=geojson&gaps=ignore&tidy=true&radiuses=${radiuses}`,
+        `https://routing.openstreetmap.de/routed-car/match/v1/driving/${coords}?overview=full&geometries=geojson&gaps=ignore&tidy=true&radiuses=${radiuses}`
+      ];
+      for (const url of endpoints) {
+        try {
+          const ctrl = new AbortController();
+          const timer = setTimeout(() => ctrl.abort(), 7000);
+          const res = await fetch(url, { signal: ctrl.signal });
+          clearTimeout(timer);
+          if (!res.ok) continue;
+          const data = await res.json();
+          if (data.code === 'Ok' && Array.isArray(data.matchings) && data.matchings.length > 0) {
+            const out = [];
+            data.matchings.forEach(m => {
+              if (m.geometry && Array.isArray(m.geometry.coordinates)) {
+                m.geometry.coordinates.forEach(c => out.push({ lat: c[1], lng: c[0] }));
+              }
+            });
+            if (out.length >= 2) return out;
+          }
+        } catch {
+          // Try next endpoint
+        }
+      }
+      return null;
+    }
+
+    // Snap ONLY moving/driving segments onto roads via free OSRM; preserve exact off-road parking/stop spots!
+    async function snapPointsToRoad(tripId, rawPoints) {
+      if (snappedCache.has(tripId)) return snappedCache.get(tripId);
+      const filtered = filterGpsOutliers(rawPoints);
+      if (filtered.length < 2) return filtered;
+
+      // Identify indices where the car is stationary (stopped/parked) so we DO NOT snap those spots away
+      const isParkedIdx = new Array(filtered.length).fill(false);
+      let segStart = null;
+      for (let i = 1; i < filtered.length; i++) {
+        const p0 = filtered[i - 1], p1 = filtered[i];
+        const dtSec = Math.max(0, (p1.recorded_at - p0.recorded_at) / 1000);
+        const distM = haversineMeters(p0.lat, p0.lng, p1.lat, p1.lng);
+        const spd = dtSec > 0 ? (distM / dtSec) * 3.6 : 0;
+        const still = ((Number(p1.speed_kmh) || 0) < 2.5 && spd < 2.5) || (distM < 12 && dtSec >= 10);
+        if (still) {
+          if (segStart === null) segStart = i - 1;
+        } else {
+          if (segStart !== null) {
+            const dur = (filtered[i - 1].recorded_at - filtered[segStart].recorded_at) / 1000;
+            if (dur >= 10) {
+              for (let k = segStart; k <= i - 1; k++) isParkedIdx[k] = true;
+            }
+            segStart = null;
+          }
+        }
+      }
+      if (segStart !== null) {
+        const dur = (filtered[filtered.length - 1].recorded_at - filtered[segStart].recorded_at) / 1000;
+        if (dur >= 10) {
+          for (let k = segStart; k < filtered.length; k++) isParkedIdx[k] = true;
+        }
+      }
+
+      // Split into alternating driving legs (snap to road) and parked points (keep exact raw GPS)
+      const segments = [];
+      let curDrive = [];
+      for (let i = 0; i < filtered.length; i++) {
+        if (isParkedIdx[i]) {
+          if (curDrive.length > 0) {
+            segments.push({ type: 'drive', pts: curDrive });
+            curDrive = [];
+          }
+          // Keep representative raw parked point (avoid duplicate identical coords)
+          const lastSeg = segments[segments.length - 1];
+          if (!lastSeg || lastSeg.type !== 'park') {
+            segments.push({ type: 'park', pts: [filtered[i]] });
+          } else {
+            lastSeg.pts.push(filtered[i]);
+          }
+        } else {
+          curDrive.push(filtered[i]);
+        }
+      }
+      if (curDrive.length > 0) segments.push({ type: 'drive', pts: curDrive });
+
+      const stitched = [];
+      let anyMatched = false;
+
+      for (const seg of segments) {
+        if (seg.type === 'park') {
+          // Keep exact raw parking/stop coordinates untouched!
+          const first = seg.pts[0];
+          const last = seg.pts[seg.pts.length - 1];
+          stitched.push({ lat: first.lat, lng: first.lng, speed_kmh: 0, altitude: first.altitude || 0, recorded_at: first.recorded_at });
+          if (last !== first) {
+            stitched.push({ lat: last.lat, lng: last.lng, speed_kmh: 0, altitude: last.altitude || 0, recorded_at: last.recorded_at });
+          }
+          continue;
+        }
+
+        // Downsample driving leg slightly (min 12m apart) for fast OSRM matching
+        const sampled = [seg.pts[0]];
+        for (let i = 1; i < seg.pts.length - 1; i++) {
+          const prev = sampled[sampled.length - 1];
+          if (haversineMeters(prev.lat, prev.lng, seg.pts[i].lat, seg.pts[i].lng) >= 12) {
+            sampled.push(seg.pts[i]);
+          }
+        }
+        if (seg.pts.length > 1) sampled.push(seg.pts[seg.pts.length - 1]);
+
+        const CHUNK_SIZE = 75;
+        const legCoords = [];
+        for (let start = 0; start < sampled.length; start += (CHUNK_SIZE - 2)) {
+          const chunk = sampled.slice(start, start + CHUNK_SIZE);
+          if (chunk.length < 2) {
+            chunk.forEach(p => legCoords.push({ lat: p.lat, lng: p.lng }));
+            break;
+          }
+          const matched = await matchChunkWithOsrm(chunk);
+          const piece = matched || chunk.map(p => ({ lat: p.lat, lng: p.lng }));
+          if (matched) anyMatched = true;
+          piece.forEach((pt, idx) => {
+            if (legCoords.length > 0 && idx === 0) return;
+            legCoords.push(pt);
+          });
+          if (start + CHUNK_SIZE >= sampled.length) break;
+        }
+
+        const cumDist = [0];
+        for (let i = 1; i < legCoords.length; i++) {
+          cumDist.push(cumDist[i - 1] + haversineMeters(legCoords[i - 1].lat, legCoords[i - 1].lng, legCoords[i].lat, legCoords[i].lng));
+        }
+        const totalLegDist = cumDist[cumDist.length - 1] || 1;
+        const legStartMs = seg.pts[0].recorded_at;
+        const legEndMs = seg.pts[seg.pts.length - 1].recorded_at;
+
+        legCoords.forEach((pt, i) => {
+          const ratio = cumDist[i] / totalLegDist;
+          const srcIdx = Math.min(seg.pts.length - 1, Math.round(ratio * (seg.pts.length - 1)));
+          const src = seg.pts[srcIdx];
+          stitched.push({
+            lat: pt.lat,
+            lng: pt.lng,
+            speed_kmh: src.speed_kmh || 0,
+            altitude: src.altitude || 0,
+            recorded_at: Math.round(legStartMs + (legEndMs - legStartMs) * ratio)
+          });
+        });
+      }
+
+      // Always preserve exact raw start & end parking spots if >12m off the snapped road
+      if (stitched.length >= 2) {
+        const rawStart = filtered[0];
+        const rawEnd = filtered[filtered.length - 1];
+        if (haversineMeters(rawStart.lat, rawStart.lng, stitched[0].lat, stitched[0].lng) > 12) {
+          stitched.unshift({ lat: rawStart.lat, lng: rawStart.lng, speed_kmh: rawStart.speed_kmh || 0, altitude: rawStart.altitude || 0, recorded_at: rawStart.recorded_at });
+        }
+        const lastSt = stitched[stitched.length - 1];
+        if (haversineMeters(rawEnd.lat, rawEnd.lng, lastSt.lat, lastSt.lng) > 12) {
+          stitched.push({ lat: rawEnd.lat, lng: rawEnd.lng, speed_kmh: rawEnd.speed_kmh || 0, altitude: rawEnd.altitude || 0, recorded_at: rawEnd.recorded_at });
+        }
+      }
+
+      const finalPts = (anyMatched && stitched.length >= 2) ? stitched : filtered;
+      snappedCache.set(tripId, finalPts);
+      return finalPts;
+    }
+
     async function loadPointsForTrip(trip) {
       const cfg = getConfig();
       const res = await fetch(
@@ -719,8 +917,16 @@
         { headers: headers(cfg) }
       );
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      selectedPoints = await res.json();
-      drawRoute(trip, selectedPoints);
+      rawSelectedPoints = await res.json();
+      const useSnap = document.getElementById('chkSnapRoad').checked;
+
+      if (useSnap && rawSelectedPoints.length >= 2) {
+        document.getElementById('playbackLiveInfo').textContent = '🛣 Đang căn đường...';
+        selectedPoints = await snapPointsToRoad(trip.id, rawSelectedPoints);
+      } else {
+        selectedPoints = filterGpsOutliers(rawSelectedPoints);
+      }
+      drawRoute(trip, selectedPoints, rawSelectedPoints);
     }
 
     function filterTripsList() {
@@ -1107,7 +1313,7 @@
       renderCarAtProgress(playbackState.progress, true);
     };
 
-    function drawRoute(trip, points) {
+    function drawRoute(trip, points, statsPoints = points) {
       routeLayerGroup.clearLayers();
       resetPlaybackUi(points.length >= 2);
       const km = ((Number(trip.distance_meters) || 0) / 1000).toFixed(2);
@@ -1116,7 +1322,7 @@
       document.getElementById('selectedTripInfo').textContent =
         `${trip.device_id} • ${fmtDate(trip.started_at)} (${fmtTime(trip.started_at)} – ${endStr}) • ${km} km`;
 
-      const analysis = analyzeTripStopsAndParks(trip, points);
+      const analysis = analyzeTripStopsAndParks(trip, statsPoints);
       const avgSpeed = Number(trip.avg_speed_kmh) || (durMin > 0 ? ((Number(trip.distance_meters) || 0) / 1000) / (durMin / 60) : 0);
       document.getElementById('mAvgSpeed').textContent = `${avgSpeed.toFixed(1)} km/h`;
       document.getElementById('mMaxSpeed').textContent = `${Math.round(trip.max_speed_kmh || 0)} km/h`;
@@ -1275,6 +1481,18 @@
         renderAnalytics();
       };
     });
+
+    document.getElementById('chkSnapRoad').onchange = async () => {
+      if (!selectedTrip || rawSelectedPoints.length < 2) return;
+      stopPlayback();
+      if (document.getElementById('chkSnapRoad').checked) {
+        document.getElementById('playbackLiveInfo').textContent = '🛣 Đang căn đường...';
+        selectedPoints = await snapPointsToRoad(selectedTrip.id, rawSelectedPoints);
+      } else {
+        selectedPoints = filterGpsOutliers(rawSelectedPoints);
+      }
+      drawRoute(selectedTrip, selectedPoints, rawSelectedPoints);
+    };
 
     document.getElementById('chkAutoRefresh').onchange = (e) => {
       if (autoRefreshTimer) clearInterval(autoRefreshTimer);
