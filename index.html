@@ -176,9 +176,78 @@
       gap: 8px;
     }
     .trip-title { font-weight: 600; font-size: 13.5px; }
-    .trip-meta { font-size: 12px; color: var(--muted); display: flex; gap: 10px; flex-wrap: wrap; }
+    .trip-meta { font-size: 12px; color: var(--muted); display: flex; gap: 10px; flex-wrap: wrap; align-items: center; }
     .pill-live { color: var(--green); font-size: 11px; font-weight: 700; }
     .pill-done { color: var(--muted); font-size: 11px; }
+    .btn-trip-play {
+      margin-left: auto;
+      background: rgba(34, 197, 94, 0.18);
+      border: 1px solid rgba(34, 197, 94, 0.5);
+      color: #4ade80;
+      padding: 4px 10px;
+      border-radius: 999px;
+      font-size: 11.5px;
+      font-weight: 700;
+    }
+    .btn-trip-play:hover { background: rgba(34, 197, 94, 0.3); }
+
+    /* Playback control bar */
+    .playback-bar {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 7px 10px;
+    }
+    .playback-speed-group {
+      display: flex;
+      gap: 4px;
+    }
+    .btn-speed {
+      background: var(--bg);
+      border: 1px solid var(--border);
+      color: var(--muted);
+      padding: 5px 9px;
+      font-size: 12px;
+      border-radius: 7px;
+      font-weight: 700;
+    }
+    .btn-speed.active {
+      background: #0284c7;
+      border-color: var(--accent);
+      color: #fff;
+    }
+    .playback-slider {
+      flex: 1;
+      min-width: 110px;
+      accent-color: #38bdf8;
+      padding: 0;
+      height: 6px;
+      cursor: pointer;
+    }
+    .playback-live-info {
+      font-size: 12px;
+      color: #4ade80;
+      font-weight: 600;
+      min-width: 110px;
+      text-align: right;
+    }
+    .car-marker-icon {
+      width: 34px;
+      height: 34px;
+      border-radius: 50%;
+      background: #0284c7;
+      border: 3px solid #f8fafc;
+      box-shadow: 0 2px 10px rgba(0, 0, 0, 0.55);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      font-size: 18px;
+      line-height: 1;
+    }
 
     .map-area {
       position: relative;
@@ -368,6 +437,16 @@
             <button class="btn-green" id="btnDownloadGpx" disabled>⬇ GPX</button>
             <button class="btn-danger" id="btnDeleteRemote" disabled>🗑</button>
           </div>
+        </div>
+        <div class="playback-bar" id="playbackBar">
+          <button class="btn-green" id="btnPlayToggle" disabled style="padding:5px 12px;">▶ Play</button>
+          <div class="playback-speed-group">
+            <button class="btn-speed active" data-speed="1">1x</button>
+            <button class="btn-speed" data-speed="2">2x</button>
+            <button class="btn-speed" data-speed="4">4x</button>
+          </div>
+          <input type="range" class="playback-slider" id="playbackSlider" min="0" max="100" value="0" disabled />
+          <div class="playback-live-info" id="playbackLiveInfo">Sẵn sàng</div>
         </div>
         <div class="trip-metrics-grid">
           <div class="metric-box">
@@ -684,18 +763,28 @@
             <span>⏱ ${fmtDuration(durMin)}</span>
             <span>🚀 TB ${Math.round(t.avg_speed_kmh || 0)} km/h</span>
             <span>⚡ Max ${Math.round(t.max_speed_kmh || 0)} km/h</span>
+            <button type="button" class="btn-trip-play">▶ Play</button>
           </div>
         `;
-        div.onclick = async () => {
+        const openTrip = async (autoPlay) => {
+          stopPlayback();
           selectedTrip = t;
           renderTrips();
           setMobileView('map');
           document.getElementById('selectedTripInfo').textContent = 'Đang tải lộ trình...';
           try {
             await loadPointsForTrip(t);
+            if (autoPlay && selectedPoints.length >= 2) {
+              startPlayback(true);
+            }
           } catch (e) {
             document.getElementById('selectedTripInfo').textContent = `Lỗi tải điểm GPS: ${e.message}`;
           }
+        };
+        div.onclick = () => openTrip(false);
+        div.querySelector('.btn-trip-play').onclick = (e) => {
+          e.stopPropagation();
+          openTrip(true);
         };
         listEl.appendChild(div);
       });
@@ -751,8 +840,148 @@
       return { stopCount, stopSec, parkCount, parkSec, stopEvents, parkEvents };
     }
 
+    // --- Route Playback Engine (Car Icon + 1x / 2x / 4x + Scrubber) ---
+    const playbackLayerGroup = L.layerGroup().addTo(map);
+    let playbackState = {
+      playing: false,
+      speed: 1,
+      progress: 0, // float index from 0 to selectedPoints.length - 1
+      rafId: null,
+      lastFrameTs: 0,
+      carMarker: null,
+      trailPoly: null
+    };
+
+    const carDivIcon = L.divIcon({
+      className: '',
+      html: '<div class="car-marker-icon">🚗</div>',
+      iconSize: [34, 34],
+      iconAnchor: [17, 17]
+    });
+
+    function resetPlaybackUi(enable) {
+      stopPlayback();
+      playbackLayerGroup.clearLayers();
+      playbackState.progress = 0;
+      playbackState.carMarker = null;
+      playbackState.trailPoly = null;
+
+      const btn = document.getElementById('btnPlayToggle');
+      const slider = document.getElementById('playbackSlider');
+      const info = document.getElementById('playbackLiveInfo');
+      btn.disabled = !enable;
+      btn.textContent = '▶ Play';
+      slider.disabled = !enable;
+      slider.max = enable ? String(Math.max(1, (selectedPoints.length - 1) * 10)) : '100';
+      slider.value = '0';
+      info.textContent = enable ? 'Sẵn sàng' : '—';
+    }
+
+    function stopPlayback() {
+      playbackState.playing = false;
+      if (playbackState.rafId) {
+        cancelAnimationFrame(playbackState.rafId);
+        playbackState.rafId = null;
+      }
+      const btn = document.getElementById('btnPlayToggle');
+      if (btn) btn.textContent = '▶ Play';
+    }
+
+    function renderCarAtProgress(prog, panMap = false) {
+      if (selectedPoints.length < 2) return;
+      const maxIdx = selectedPoints.length - 1;
+      const clamped = Math.max(0, Math.min(maxIdx, prog));
+      const idx = Math.min(Math.floor(clamped), maxIdx - 1);
+      const frac = clamped - idx;
+      const p0 = selectedPoints[idx];
+      const p1 = selectedPoints[idx + 1];
+
+      const lat = p0.lat + (p1.lat - p0.lat) * frac;
+      const lng = p0.lng + (p1.lng - p0.lng) * frac;
+      const spd = (Number(p0.speed_kmh) || 0) + ((Number(p1.speed_kmh) || 0) - (Number(p0.speed_kmh) || 0)) * frac;
+      const ts = p0.recorded_at + (p1.recorded_at - p0.recorded_at) * frac;
+
+      if (!playbackState.carMarker) {
+        playbackState.carMarker = L.marker([lat, lng], { icon: carDivIcon, zIndexOffset: 1000 }).addTo(playbackLayerGroup);
+      } else {
+        playbackState.carMarker.setLatLng([lat, lng]);
+      }
+
+      const trailCoords = selectedPoints.slice(0, idx + 1).map(p => [p.lat, p.lng]);
+      trailCoords.push([lat, lng]);
+      if (!playbackState.trailPoly) {
+        playbackState.trailPoly = L.polyline(trailCoords, { color: '#4ade80', weight: 5, opacity: 1 }).addTo(playbackLayerGroup);
+      } else {
+        playbackState.trailPoly.setLatLngs(trailCoords);
+      }
+
+      if (panMap && !map.getBounds().pad(-0.15).contains([lat, lng])) {
+        map.panTo([lat, lng], { animate: true, duration: 0.3 });
+      }
+
+      document.getElementById('playbackSlider').value = String(Math.round(clamped * 10));
+      const tStr = new Date(ts).toLocaleTimeString('vi-VN', { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+      document.getElementById('playbackLiveInfo').textContent = `${tStr} • ${Math.round(spd)} km/h`;
+    }
+
+    function startPlayback(fromBeginning = false) {
+      if (selectedPoints.length < 2) return;
+      const maxIdx = selectedPoints.length - 1;
+      if (fromBeginning || playbackState.progress >= maxIdx - 0.01) {
+        playbackState.progress = 0;
+      }
+      playbackState.playing = true;
+      playbackState.lastFrameTs = performance.now();
+      document.getElementById('btnPlayToggle').textContent = '⏸ Dừng';
+      renderCarAtProgress(playbackState.progress, true);
+
+      // Base rate scales smoothly so short & long trips both feel natural (~4 pts/sec at 1x)
+      const basePtsPerSec = Math.max(2.5, Math.min(8, selectedPoints.length / 35));
+
+      function tick(now) {
+        if (!playbackState.playing) return;
+        const dtSec = Math.min(0.1, (now - playbackState.lastFrameTs) / 1000);
+        playbackState.lastFrameTs = now;
+        playbackState.progress += dtSec * basePtsPerSec * playbackState.speed;
+
+        if (playbackState.progress >= maxIdx) {
+          playbackState.progress = maxIdx;
+          renderCarAtProgress(maxIdx, false);
+          stopPlayback();
+          document.getElementById('playbackLiveInfo').textContent = 'Hoàn thành';
+          return;
+        }
+        renderCarAtProgress(playbackState.progress, true);
+        playbackState.rafId = requestAnimationFrame(tick);
+      }
+      playbackState.rafId = requestAnimationFrame(tick);
+    }
+
+    document.getElementById('btnPlayToggle').onclick = () => {
+      if (playbackState.playing) {
+        stopPlayback();
+      } else {
+        startPlayback(false);
+      }
+    };
+
+    document.querySelectorAll('.btn-speed').forEach(btn => {
+      btn.onclick = () => {
+        document.querySelectorAll('.btn-speed').forEach(b => b.classList.remove('active'));
+        btn.classList.add('active');
+        playbackState.speed = Number(btn.dataset.speed) || 1;
+      };
+    });
+
+    document.getElementById('playbackSlider').oninput = (e) => {
+      if (selectedPoints.length < 2) return;
+      playbackState.progress = Number(e.target.value) / 10;
+      renderCarAtProgress(playbackState.progress, true);
+    };
+
     function drawRoute(trip, points) {
       routeLayerGroup.clearLayers();
+      resetPlaybackUi(points.length >= 2);
       const km = ((Number(trip.distance_meters) || 0) / 1000).toFixed(2);
       const durMin = Math.round(tripDurationMin(trip));
       const endStr = trip.ended_at ? fmtTime(trip.ended_at) : 'Đang đi';
