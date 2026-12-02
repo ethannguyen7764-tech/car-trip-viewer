@@ -235,19 +235,36 @@
       min-width: 110px;
       text-align: right;
     }
-    .car-marker-icon {
-      width: 34px;
-      height: 34px;
-      border-radius: 50%;
-      background: #0284c7;
-      border: 3px solid #f8fafc;
-      box-shadow: 0 2px 10px rgba(0, 0, 0, 0.55);
+    .car-svg-wrap {
+      width: 44px;
+      height: 44px;
       display: flex;
       align-items: center;
       justify-content: center;
-      font-size: 18px;
-      line-height: 1;
+      filter: drop-shadow(0 3px 6px rgba(0, 0, 0, 0.55));
+      transition: transform 0.12s linear;
     }
+    .map-pin {
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      filter: drop-shadow(0 3px 5px rgba(0, 0, 0, 0.5));
+    }
+    .pin-badge {
+      width: 26px;
+      height: 26px;
+      border-radius: 50%;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      font-weight: 800;
+      font-size: 13px;
+      color: #fff;
+      border: 2.5px solid #ffffff;
+      box-shadow: 0 2px 8px rgba(0, 0, 0, 0.45);
+    }
+    .pin-stop { background: linear-gradient(135deg, #f59e0b, #d97706); }
+    .pin-park { background: linear-gradient(135deg, #a855f7, #7e22ce); }
 
     .map-area {
       position: relative;
@@ -840,31 +857,121 @@
       return { stopCount, stopSec, parkCount, parkSec, stopEvents, parkEvents };
     }
 
-    // --- Route Playback Engine (Car Icon + 1x / 2x / 4x + Scrubber) ---
+    // --- Route Playback Engine (White 7-Seater SUV SVG + Rotating Heading + 1x / 2x / 4x) ---
     const playbackLayerGroup = L.layerGroup().addTo(map);
+    let baseRoutePoly = null;
     let playbackState = {
       playing: false,
       speed: 1,
-      progress: 0, // float index from 0 to selectedPoints.length - 1
+      progress: 0,
       rafId: null,
       lastFrameTs: 0,
+      lastBearing: 0,
       carMarker: null,
+      trailGlowPoly: null,
       trailPoly: null
     };
 
-    const carDivIcon = L.divIcon({
-      className: '',
-      html: '<div class="car-marker-icon">🚗</div>',
-      iconSize: [34, 34],
-      iconAnchor: [17, 17]
-    });
+    function buildWhite7SeaterSvg(deg) {
+      return `<div class="car-svg-wrap" style="transform:rotate(${deg}deg)">
+        <svg width="26" height="44" viewBox="0 0 26 44" xmlns="http://www.w3.org/2000/svg">
+          <!-- Side mirrors -->
+          <rect x="0.5" y="12" width="3" height="4.5" rx="1.2" fill="#e2e8f0" stroke="#64748b" stroke-width="0.6"/>
+          <rect x="22.5" y="12" width="3" height="4.5" rx="1.2" fill="#e2e8f0" stroke="#64748b" stroke-width="0.6"/>
+          <!-- Main 7-seater SUV/MPV white body -->
+          <rect x="3" y="2" width="20" height="40" rx="6.5" fill="#ffffff" stroke="#475569" stroke-width="1.2"/>
+          <!-- Hood contour lines -->
+          <line x1="7" y1="5.5" x2="7.5" y2="11" stroke="#cbd5e1" stroke-width="0.8" stroke-linecap="round"/>
+          <line x1="19" y1="5.5" x2="18.5" y2="11" stroke="#cbd5e1" stroke-width="0.8" stroke-linecap="round"/>
+          <!-- Headlights -->
+          <ellipse cx="6.5" cy="3.5" rx="2.2" ry="1.1" fill="#fef08a"/>
+          <ellipse cx="19.5" cy="3.5" rx="2.2" ry="1.1" fill="#fef08a"/>
+          <!-- Front windshield -->
+          <path d="M5.5 11.5 Q13 9.5 20.5 11.5 L19.5 17.5 Q13 16.5 6.5 17.5 Z" fill="#1e293b"/>
+          <!-- Long 7-seater roof + panoramic sunroof -->
+          <rect x="6" y="18.5" width="14" height="15.5" rx="2.5" fill="#f8fafc" stroke="#cbd5e1" stroke-width="0.8"/>
+          <rect x="7.8" y="20.5" width="10.4" height="10.5" rx="1.6" fill="#334155" opacity="0.85"/>
+          <!-- Roof rails -->
+          <line x1="5.2" y1="18.5" x2="5.2" y2="34.5" stroke="#94a3b8" stroke-width="1" stroke-linecap="round"/>
+          <line x1="20.8" y1="18.5" x2="20.8" y2="34.5" stroke="#94a3b8" stroke-width="1" stroke-linecap="round"/>
+          <!-- Rear window -->
+          <path d="M6.5 35.5 Q13 36.5 19.5 35.5 L20 38.8 Q13 39.8 6 38.8 Z" fill="#1e293b"/>
+          <!-- Red LED taillights -->
+          <rect x="4.5" y="40.3" width="4.5" height="1.5" rx="0.7" fill="#ef4444"/>
+          <rect x="17" y="40.3" width="4.5" height="1.5" rx="0.7" fill="#ef4444"/>
+        </svg>
+      </div>`;
+    }
+
+    function createStartPinIcon() {
+      return L.divIcon({
+        className: 'map-pin',
+        html: `<svg width="32" height="40" viewBox="0 0 32 40" xmlns="http://www.w3.org/2000/svg">
+          <path d="M16 1C8.3 1 2 7.3 2 15c0 10.5 14 24 14 24s14-13.5 14-24C30 7.3 23.7 1 16 1z" fill="#16a34a" stroke="#ffffff" stroke-width="2"/>
+          <circle cx="16" cy="14.5" r="7.5" fill="#ffffff"/>
+          <polygon points="13.5,10.5 20.5,14.5 13.5,18.5" fill="#16a34a"/>
+        </svg>`,
+        iconSize: [32, 40],
+        iconAnchor: [16, 39],
+        popupAnchor: [0, -34]
+      });
+    }
+
+    function createEndPinIcon(isLive) {
+      const fill = isLive ? '#0284c7' : '#dc2626';
+      return L.divIcon({
+        className: 'map-pin',
+        html: `<svg width="32" height="40" viewBox="0 0 32 40" xmlns="http://www.w3.org/2000/svg">
+          <path d="M16 1C8.3 1 2 7.3 2 15c0 10.5 14 24 14 24s14-13.5 14-24C30 7.3 23.7 1 16 1z" fill="${fill}" stroke="#ffffff" stroke-width="2"/>
+          <circle cx="16" cy="14.5" r="7.5" fill="#ffffff"/>
+          <rect x="12" y="10.5" width="4" height="4" fill="${fill}"/>
+          <rect x="16" y="14.5" width="4" height="4" fill="${fill}"/>
+          <rect x="16" y="10.5" width="4" height="4" fill="#cbd5e1"/>
+          <rect x="12" y="14.5" width="4" height="4" fill="#cbd5e1"/>
+        </svg>`,
+        iconSize: [32, 40],
+        iconAnchor: [16, 39],
+        popupAnchor: [0, -34]
+      });
+    }
+
+    function createStopPinIcon() {
+      return L.divIcon({
+        className: '',
+        html: `<div class="pin-badge pin-stop" title="Dừng xe">⏸</div>`,
+        iconSize: [26, 26],
+        iconAnchor: [13, 13],
+        popupAnchor: [0, -14]
+      });
+    }
+
+    function createParkPinIcon() {
+      return L.divIcon({
+        className: '',
+        html: `<div class="pin-badge pin-park" title="Đỗ xe">P</div>`,
+        iconSize: [26, 26],
+        iconAnchor: [13, 13],
+        popupAnchor: [0, -14]
+      });
+    }
+
+    function calcBearing(lat1, lng1, lat2, lng2) {
+      const toRad = d => d * Math.PI / 180;
+      const dLon = toRad(lng2 - lng1);
+      const y = Math.sin(dLon) * Math.cos(toRad(lat2));
+      const x = Math.cos(toRad(lat1)) * Math.sin(toRad(lat2)) -
+        Math.sin(toRad(lat1)) * Math.cos(toRad(lat2)) * Math.cos(dLon);
+      return (Math.atan2(y, x) * 180 / Math.PI + 360) % 360;
+    }
 
     function resetPlaybackUi(enable) {
       stopPlayback();
       playbackLayerGroup.clearLayers();
       playbackState.progress = 0;
       playbackState.carMarker = null;
+      playbackState.trailGlowPoly = null;
       playbackState.trailPoly = null;
+      if (baseRoutePoly) baseRoutePoly.setStyle({ opacity: 0.95 });
 
       const btn = document.getElementById('btnPlayToggle');
       const slider = document.getElementById('playbackSlider');
@@ -889,6 +996,9 @@
 
     function renderCarAtProgress(prog, panMap = false) {
       if (selectedPoints.length < 2) return;
+      // Hide blue base route during playback so ONLY the green trail follows the car!
+      if (baseRoutePoly) baseRoutePoly.setStyle({ opacity: 0 });
+
       const maxIdx = selectedPoints.length - 1;
       const clamped = Math.max(0, Math.min(maxIdx, prog));
       const idx = Math.min(Math.floor(clamped), maxIdx - 1);
@@ -901,14 +1011,31 @@
       const spd = (Number(p0.speed_kmh) || 0) + ((Number(p1.speed_kmh) || 0) - (Number(p0.speed_kmh) || 0)) * frac;
       const ts = p0.recorded_at + (p1.recorded_at - p0.recorded_at) * frac;
 
+      if (haversineMeters(p0.lat, p0.lng, p1.lat, p1.lng) > 2) {
+        playbackState.lastBearing = calcBearing(p0.lat, p0.lng, p1.lat, p1.lng);
+      }
+
+      const rotatedIcon = L.divIcon({
+        className: '',
+        html: buildWhite7SeaterSvg(Math.round(playbackState.lastBearing)),
+        iconSize: [44, 44],
+        iconAnchor: [22, 22]
+      });
+
       if (!playbackState.carMarker) {
-        playbackState.carMarker = L.marker([lat, lng], { icon: carDivIcon, zIndexOffset: 1000 }).addTo(playbackLayerGroup);
+        playbackState.carMarker = L.marker([lat, lng], { icon: rotatedIcon, zIndexOffset: 1000 }).addTo(playbackLayerGroup);
       } else {
         playbackState.carMarker.setLatLng([lat, lng]);
+        playbackState.carMarker.setIcon(rotatedIcon);
       }
 
       const trailCoords = selectedPoints.slice(0, idx + 1).map(p => [p.lat, p.lng]);
       trailCoords.push([lat, lng]);
+      if (!playbackState.trailGlowPoly) {
+        playbackState.trailGlowPoly = L.polyline(trailCoords, { color: '#16a34a', weight: 9, opacity: 0.35 }).addTo(playbackLayerGroup);
+      } else {
+        playbackState.trailGlowPoly.setLatLngs(trailCoords);
+      }
       if (!playbackState.trailPoly) {
         playbackState.trailPoly = L.polyline(trailCoords, { color: '#4ade80', weight: 5, opacity: 1 }).addTo(playbackLayerGroup);
       } else {
@@ -1002,29 +1129,29 @@
       if (points.length === 0) return;
 
       const latlngs = points.map(p => [p.lat, p.lng]);
-      const poly = L.polyline(latlngs, { color: '#38bdf8', weight: 5, opacity: 0.95 }).addTo(routeLayerGroup);
+      baseRoutePoly = L.polyline(latlngs, { color: '#38bdf8', weight: 5, opacity: 0.95 }).addTo(routeLayerGroup);
 
       analysis.stopEvents.forEach((ev, idx) => {
-        L.circleMarker([ev.lat, ev.lng], { radius: 6, color: '#d97706', fillColor: '#fbbf24', fillOpacity: 0.95 })
-          .bindPopup(`<b>Dừng xe #${idx + 1}</b><br>Lúc ${fmtTime(ev.startMs)} • ${fmtSeconds(ev.durSec)}`)
+        L.marker([ev.lat, ev.lng], { icon: createStopPinIcon(), zIndexOffset: 400 })
+          .bindPopup(`<b>⏸ Dừng xe #${idx + 1}</b><br>Lúc ${fmtTime(ev.startMs)} • ${fmtSeconds(ev.durSec)}`)
           .addTo(routeLayerGroup);
       });
       analysis.parkEvents.forEach((ev, idx) => {
-        L.circleMarker([ev.lat, ev.lng], { radius: 7, color: '#9333ea', fillColor: '#c084fc', fillOpacity: 0.95 })
-          .bindPopup(`<b>Đỗ xe #${idx + 1}</b>${ev.postTrip ? ' (sau chuyến)' : ''}<br>Lúc ${fmtTime(ev.startMs)} • ${fmtSeconds(ev.durSec)}`)
+        L.marker([ev.lat, ev.lng], { icon: createParkPinIcon(), zIndexOffset: 500 })
+          .bindPopup(`<b>🅿 Đỗ xe #${idx + 1}</b>${ev.postTrip ? ' (sau chuyến)' : ''}<br>Lúc ${fmtTime(ev.startMs)} • ${fmtSeconds(ev.durSec)}`)
           .addTo(routeLayerGroup);
       });
 
       const startPt = points[0], endPt = points[points.length - 1];
-      L.circleMarker([startPt.lat, startPt.lng], { radius: 8, color: '#16a34a', fillColor: '#4ade80', fillOpacity: 1 })
-        .bindPopup(`<b>Bắt đầu</b><br>${fmtTime(startPt.recorded_at)}`).addTo(routeLayerGroup);
-      L.circleMarker([endPt.lat, endPt.lng], { radius: 8, color: '#dc2626', fillColor: '#f87171', fillOpacity: 1 })
-        .bindPopup(`<b>${isTripLive(trip) ? 'Vị trí hiện tại' : 'Kết thúc'}</b><br>${fmtTime(endPt.recorded_at)} • ${Math.round(endPt.speed_kmh || 0)} km/h`)
+      L.marker([startPt.lat, startPt.lng], { icon: createStartPinIcon(), zIndexOffset: 600 })
+        .bindPopup(`<b>🟢 Điểm bắt đầu</b><br>${fmtTime(startPt.recorded_at)}`).addTo(routeLayerGroup);
+      L.marker([endPt.lat, endPt.lng], { icon: createEndPinIcon(isTripLive(trip)), zIndexOffset: 650 })
+        .bindPopup(`<b>🏁 ${isTripLive(trip) ? 'Vị trí hiện tại' : 'Điểm kết thúc'}</b><br>${fmtTime(endPt.recorded_at)} • ${Math.round(endPt.speed_kmh || 0)} km/h`)
         .addTo(routeLayerGroup);
 
       setTimeout(() => {
         map.invalidateSize();
-        map.fitBounds(poly.getBounds(), { padding: [36, 36] });
+        map.fitBounds(baseRoutePoly.getBounds(), { padding: [36, 36] });
       }, 120);
     }
 
