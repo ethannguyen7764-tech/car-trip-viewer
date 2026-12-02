@@ -104,11 +104,45 @@
       flex-direction: column;
       min-height: 0;
     }
+    .view-mode-tabs {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 6px;
+      padding: 10px 12px 0;
+    }
+    .view-mode-tab {
+      background: var(--bg);
+      border: 1px solid var(--border);
+      color: var(--muted);
+      font-size: 12.5px;
+      padding: 7px 6px;
+      text-align: center;
+      border-radius: 8px;
+      cursor: pointer;
+      font-weight: 700;
+    }
+    .view-mode-tab.active {
+      background: #0284c7;
+      border-color: var(--accent);
+      color: #fff;
+    }
+    .day-timeline {
+      margin-top: 6px;
+      padding-top: 6px;
+      border-top: 1px dashed #334155;
+      font-size: 11.5px;
+      color: #cbd5e1;
+      display: flex;
+      flex-direction: column;
+      gap: 3px;
+    }
+    .day-timeline-leg { display: flex; justify-content: space-between; gap: 6px; }
+    .day-timeline-park { color: var(--purple); font-weight: 600; font-size: 11px; padding-left: 8px; }
     .period-tabs {
       display: grid;
       grid-template-columns: repeat(4, 1fr);
       gap: 6px;
-      padding: 10px 12px 0;
+      padding: 8px 12px 0;
     }
     .period-tab {
       background: var(--bg);
@@ -409,6 +443,11 @@
 
   <div class="layout">
     <aside class="sidebar">
+      <div class="view-mode-tabs" id="viewModeTabs">
+        <div class="view-mode-tab active" data-mode="day">📅 Gộp theo ngày</div>
+        <div class="view-mode-tab" data-mode="leg">🚗 Từng chặng</div>
+      </div>
+
       <div class="period-tabs" id="periodTabs">
         <div class="period-tab active" data-period="all">Tất cả</div>
         <div class="period-tab" data-period="week">Tuần này</div>
@@ -579,6 +618,7 @@
     let autoRefreshTimer = null;
     let activePeriod = 'all';
     let activeAnalyticsGroup = 'week';
+    let viewMode = 'day'; // 'day' = 1 day as 1 complete journey, 'leg' = individual legs
 
     const googleStreetLayer = L.tileLayer('https://mt{s}.google.com/vt/lyrs=m&x={x}&y={y}&z={z}&hl=vi', {
       subdomains: ['0', '1', '2', '3'], maxZoom: 20, maxNativeZoom: 20, attribution: '&copy; Google Maps'
@@ -590,7 +630,7 @@
       subdomains: 'abcd', maxZoom: 20, maxNativeZoom: 19, attribution: '&copy; OpenStreetMap &copy; CARTO'
     });
 
-    const map = L.map('map', { center: [21.0285, 105.8542], zoom: 13, maxZoom: 20, layers: [googleStreetLayer] });
+    const map = L.map('map', { center: [21.0285, 105.8542], zoom: 13, maxZoom: 20, preferCanvas: true, layers: [googleStreetLayer] });
     L.control.layers({
       'Đường phố (Google)': googleStreetLayer,
       'Vệ tinh + Tên đường': googleHybridLayer,
@@ -910,12 +950,75 @@
       return finalPts;
     }
 
+    function getDateKey(ms) {
+      const d = new Date(ms);
+      return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+    }
+
+    function buildDayJourneys(legs) {
+      const mapByDay = new Map();
+      legs.forEach(t => {
+        const dk = getDateKey(t.started_at);
+        const key = `${dk}__${t.device_id}`;
+        if (!mapByDay.has(key)) mapByDay.set(key, { dk, device_id: t.device_id, legs: [] });
+        mapByDay.get(key).legs.push(t);
+      });
+
+      const result = [];
+      mapByDay.forEach((group, key) => {
+        // Sort legs chronologically within the day
+        const sortedLegs = group.legs.slice().sort((a, b) => a.started_at - b.started_at);
+        const first = sortedLegs[0];
+        const last = sortedLegs[sortedLegs.length - 1];
+        const totalDist = sortedLegs.reduce((s, l) => s + (Number(l.distance_meters) || 0), 0);
+        const totalDriveMin = sortedLegs.reduce((s, l) => s + tripDurationMin(l), 0);
+        const maxSpd = sortedLegs.reduce((m, l) => Math.max(m, Number(l.max_speed_kmh) || 0), 0);
+        const avgSpd = totalDriveMin > 0 ? (totalDist / 1000) / (totalDriveMin / 60) : 0;
+        const anyLive = sortedLegs.some(l => isTripLive(l));
+
+        const betweenParks = [];
+        for (let i = 0; i < sortedLegs.length - 1; i++) {
+          const endPrev = sortedLegs[i].ended_at || sortedLegs[i].started_at;
+          const startNext = sortedLegs[i + 1].started_at;
+          const gapSec = Math.max(0, (startNext - endPrev) / 1000);
+          betweenParks.push({
+            afterLegId: sortedLegs[i].id,
+            startMs: endPrev,
+            endMs: startNext,
+            durSec: gapSec
+          });
+        }
+
+        result.push({
+          id: `day_${key}`,
+          isDayGroup: true,
+          dateKey: group.dk,
+          device_id: group.device_id,
+          legs: sortedLegs,
+          betweenParks,
+          started_at: first.started_at,
+          ended_at: last.ended_at || last.started_at,
+          distance_meters: totalDist,
+          driving_minutes: totalDriveMin,
+          max_speed_kmh: maxSpd,
+          avg_speed_kmh: avgSpd,
+          is_active: anyLive
+        });
+      });
+
+      return result.sort((a, b) => b.started_at - a.started_at);
+    }
+
     async function loadPointsForTrip(trip) {
       const cfg = getConfig();
-      const res = await fetch(
-        `${cfg.url.replace(/\/$/, '')}/rest/v1/trip_points?trip_id=eq.${encodeURIComponent(trip.id)}&select=*&order=recorded_at.asc`,
-        { headers: headers(cfg) }
-      );
+      let url;
+      if (trip.isDayGroup) {
+        const idList = trip.legs.map(l => l.id).join(',');
+        url = `${cfg.url.replace(/\/$/, '')}/rest/v1/trip_points?trip_id=in.(${encodeURIComponent(idList)})&select=*&order=recorded_at.asc`;
+      } else {
+        url = `${cfg.url.replace(/\/$/, '')}/rest/v1/trip_points?trip_id=eq.${encodeURIComponent(trip.id)}&select=*&order=recorded_at.asc`;
+      }
+      const res = await fetch(url, { headers: headers(cfg) });
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       rawSelectedPoints = await res.json();
       const useSnap = document.getElementById('chkSnapRoad').checked;
@@ -953,41 +1056,64 @@
     }
 
     function renderTrips() {
-      const filtered = filterTripsList();
-      document.getElementById('statTrips').textContent = filtered.length;
-      const totalKm = filtered.reduce((s, t) => s + (Number(t.distance_meters) || 0), 0) / 1000;
-      const totalMin = filtered.reduce((s, t) => s + tripDurationMin(t), 0);
-      const maxSpd = filtered.reduce((m, t) => Math.max(m, Number(t.max_speed_kmh) || 0), 0);
+      const filteredLegs = filterTripsList();
+      const displayItems = viewMode === 'day' ? buildDayJourneys(filteredLegs) : filteredLegs;
+
+      document.getElementById('statTrips').textContent = displayItems.length;
+      const totalKm = filteredLegs.reduce((s, t) => s + (Number(t.distance_meters) || 0), 0) / 1000;
+      const totalMin = filteredLegs.reduce((s, t) => s + tripDurationMin(t), 0);
+      const maxSpd = filteredLegs.reduce((m, t) => Math.max(m, Number(t.max_speed_kmh) || 0), 0);
       document.getElementById('statDistance').textContent = `${totalKm.toFixed(1)} km`;
       document.getElementById('statDuration').textContent = fmtDuration(totalMin);
       document.getElementById('statMaxSpeed').textContent = `${Math.round(maxSpd)} km/h`;
 
       const listEl = document.getElementById('tripList');
-      if (filtered.length === 0) {
+      if (displayItems.length === 0) {
         listEl.innerHTML = `<div style="color:var(--muted);padding:12px;font-size:13px;">Chưa có chuyến đi nào.</div>`;
         return;
       }
 
       listEl.innerHTML = '';
-      filtered.forEach(t => {
+      displayItems.forEach(t => {
         const div = document.createElement('div');
         div.className = 'trip-item' + (selectedTrip && selectedTrip.id === t.id ? ' active' : '');
-        const live = isTripLive(t);
+        const live = t.isDayGroup ? t.is_active : isTripLive(t);
         const km = ((Number(t.distance_meters) || 0) / 1000).toFixed(2);
         const endStr = live ? 'Đang đi' : (t.ended_at ? fmtTime(t.ended_at) : fmtTime(t.started_at));
-        const durMin = Math.round(tripDurationMin(t));
+        const durMin = Math.round(t.isDayGroup ? t.driving_minutes : tripDurationMin(t));
+
+        let timelineHtml = '';
+        if (t.isDayGroup) {
+          const rows = [];
+          t.legs.forEach((leg, idx) => {
+            const legKm = ((Number(leg.distance_meters) || 0) / 1000).toFixed(1);
+            const legEnd = isTripLive(leg) ? 'Đang đi' : fmtTime(leg.ended_at || leg.started_at);
+            rows.push(`<div class="day-timeline-leg"><span>🚗 Chặng ${idx + 1}: ${fmtTime(leg.started_at)} – ${legEnd}</span><span>${legKm} km</span></div>`);
+            if (idx < t.betweenParks.length && t.betweenParks[idx].durSec >= 60) {
+              const pk = t.betweenParks[idx];
+              rows.push(`<div class="day-timeline-park">🅿 Đỗ ${fmtSeconds(pk.durSec)} (${fmtTime(pk.startMs)} – ${fmtTime(pk.endMs)})</div>`);
+            }
+          });
+          timelineHtml = `<div class="day-timeline">${rows.join('')}</div>`;
+        }
+
+        const badgeText = live
+          ? '● ĐANG CHẠY'
+          : (t.isDayGroup ? `${t.legs.length} chặng` : t.device_id);
+
         div.innerHTML = `
           <div class="trip-top">
-            <span class="trip-title">${fmtDate(t.started_at)} • ${fmtTime(t.started_at)} - ${endStr}</span>
-            <span class="${live ? 'pill-live' : 'pill-done'}">${live ? '● ĐANG CHẠY' : t.device_id}</span>
+            <span class="trip-title">${fmtDate(t.started_at)} • ${fmtTime(t.started_at)} – ${endStr}</span>
+            <span class="${live ? 'pill-live' : 'pill-done'}">${badgeText}</span>
           </div>
           <div class="trip-meta">
             <span>📏 ${km} km</span>
-            <span>⏱ ${fmtDuration(durMin)}</span>
+            <span>⏱ Lái ${fmtDuration(durMin)}</span>
             <span>🚀 TB ${Math.round(t.avg_speed_kmh || 0)} km/h</span>
             <span>⚡ Max ${Math.round(t.max_speed_kmh || 0)} km/h</span>
             <button type="button" class="btn-trip-play">▶ Play</button>
           </div>
+          ${timelineHtml}
         `;
         const openTrip = async (autoPlay) => {
           stopPlayback();
@@ -1047,7 +1173,20 @@
       }
       if (segStartIdx !== null && points.length > 0) flushSegment(points.length - 1);
 
-      if (!isTripLive(trip) && trip.ended_at) {
+      if (trip.isDayGroup) {
+        // Count every parking interval between legs within this day
+        (trip.betweenParks || []).forEach(pk => {
+          if (pk.durSec >= 60) {
+            parkCount += 1;
+            parkSec += pk.durSec;
+            const legPts = points.filter(p => p.trip_id === pk.afterLegId);
+            const pt = legPts[legPts.length - 1];
+            if (pt) {
+              parkEvents.push({ lat: pt.lat, lng: pt.lng, startMs: pk.startMs, endMs: pk.endMs, durSec: pk.durSec, postTrip: false });
+            }
+          }
+        });
+      } else if (!isTripLive(trip) && trip.ended_at) {
         const nextTrip = allTrips
           .filter(t => t.device_id === trip.device_id && t.started_at > trip.ended_at)
           .sort((a, b) => a.started_at - b.started_at)[0];
@@ -1063,23 +1202,28 @@
       return { stopCount, stopSec, parkCount, parkSec, stopEvents, parkEvents };
     }
 
-    // --- Route Playback Engine (White 7-Seater SUV SVG + Rotating Heading + 1x / 2x / 4x) ---
+    // --- 60FPS Zero-Lag Route Playback Engine (White 7-Seater SUV SVG + Smooth Steering) ---
     const playbackLayerGroup = L.layerGroup().addTo(map);
     let baseRoutePoly = null;
+    let cachedLatLngs = [];
     let playbackState = {
       playing: false,
       speed: 1,
       progress: 0,
       rafId: null,
       lastFrameTs: 0,
+      lastUiTs: 0,
       lastBearing: 0,
+      lastTrailIdx: -1,
+      trailCoords: [],
       carMarker: null,
+      rotatorEl: null,
       trailGlowPoly: null,
       trailPoly: null
     };
 
     function buildWhite7SeaterSvg(deg) {
-      return `<div class="car-svg-wrap" style="transform:rotate(${deg}deg)">
+      return `<div class="car-svg-wrap" id="liveCarRotator" style="transform:rotate(${deg}deg)">
         <svg width="26" height="44" viewBox="0 0 26 44" xmlns="http://www.w3.org/2000/svg">
           <!-- Side mirrors -->
           <rect x="0.5" y="12" width="3" height="4.5" rx="1.2" fill="#e2e8f0" stroke="#64748b" stroke-width="0.6"/>
@@ -1171,11 +1315,20 @@
       return (Math.atan2(y, x) * 180 / Math.PI + 360) % 360;
     }
 
+    function lerpAngle(a, b, t) {
+      const diff = ((b - a + 540) % 360) - 180;
+      return (a + diff * t + 360) % 360;
+    }
+
     function resetPlaybackUi(enable) {
       stopPlayback();
       playbackLayerGroup.clearLayers();
+      cachedLatLngs = selectedPoints.map(p => [p.lat, p.lng]);
       playbackState.progress = 0;
+      playbackState.lastTrailIdx = -1;
+      playbackState.trailCoords = [];
       playbackState.carMarker = null;
+      playbackState.rotatorEl = null;
       playbackState.trailGlowPoly = null;
       playbackState.trailPoly = null;
       if (baseRoutePoly) baseRoutePoly.setStyle({ opacity: 0.95 });
@@ -1201,10 +1354,11 @@
       if (btn) btn.textContent = '▶ Play';
     }
 
-    function renderCarAtProgress(prog, panMap = false) {
+    function renderCarAtProgress(prog, panMap = false, forceUi = false) {
       if (selectedPoints.length < 2) return;
-      // Hide blue base route during playback so ONLY the green trail follows the car!
-      if (baseRoutePoly) baseRoutePoly.setStyle({ opacity: 0 });
+      if (baseRoutePoly && baseRoutePoly.options.opacity !== 0) {
+        baseRoutePoly.setStyle({ opacity: 0 });
+      }
 
       const maxIdx = selectedPoints.length - 1;
       const clamped = Math.max(0, Math.min(maxIdx, prog));
@@ -1215,47 +1369,64 @@
 
       const lat = p0.lat + (p1.lat - p0.lat) * frac;
       const lng = p0.lng + (p1.lng - p0.lng) * frac;
-      const spd = (Number(p0.speed_kmh) || 0) + ((Number(p1.speed_kmh) || 0) - (Number(p0.speed_kmh) || 0)) * frac;
-      const ts = p0.recorded_at + (p1.recorded_at - p0.recorded_at) * frac;
 
       if (haversineMeters(p0.lat, p0.lng, p1.lat, p1.lng) > 2) {
-        playbackState.lastBearing = calcBearing(p0.lat, p0.lng, p1.lat, p1.lng);
+        const targetBearing = calcBearing(p0.lat, p0.lng, p1.lat, p1.lng);
+        playbackState.lastBearing = forceUi ? targetBearing : lerpAngle(playbackState.lastBearing, targetBearing, 0.25);
       }
 
-      const rotatedIcon = L.divIcon({
-        className: '',
-        html: buildWhite7SeaterSvg(Math.round(playbackState.lastBearing)),
-        iconSize: [44, 44],
-        iconAnchor: [22, 22]
-      });
-
+      // Create car marker ONCE; update position + CSS transform directly for 60fps smoothness!
       if (!playbackState.carMarker) {
-        playbackState.carMarker = L.marker([lat, lng], { icon: rotatedIcon, zIndexOffset: 1000 }).addTo(playbackLayerGroup);
+        const icon = L.divIcon({
+          className: '',
+          html: buildWhite7SeaterSvg(Math.round(playbackState.lastBearing)),
+          iconSize: [44, 44],
+          iconAnchor: [22, 22]
+        });
+        playbackState.carMarker = L.marker([lat, lng], { icon, zIndexOffset: 1000 }).addTo(playbackLayerGroup);
+        playbackState.rotatorEl = document.getElementById('liveCarRotator');
       } else {
         playbackState.carMarker.setLatLng([lat, lng]);
-        playbackState.carMarker.setIcon(rotatedIcon);
+        if (!playbackState.rotatorEl) playbackState.rotatorEl = document.getElementById('liveCarRotator');
+        if (playbackState.rotatorEl) {
+          playbackState.rotatorEl.style.transform = `rotate(${playbackState.lastBearing.toFixed(1)}deg)`;
+        }
       }
 
-      const trailCoords = selectedPoints.slice(0, idx + 1).map(p => [p.lat, p.lng]);
-      trailCoords.push([lat, lng]);
-      if (!playbackState.trailGlowPoly) {
-        playbackState.trailGlowPoly = L.polyline(trailCoords, { color: '#16a34a', weight: 9, opacity: 0.35 }).addTo(playbackLayerGroup);
+      // Reuse trail array instead of reallocating every frame
+      if (idx !== playbackState.lastTrailIdx || playbackState.trailCoords.length === 0) {
+        playbackState.trailCoords = cachedLatLngs.slice(0, idx + 1);
+        playbackState.trailCoords.push([lat, lng]);
+        playbackState.lastTrailIdx = idx;
       } else {
-        playbackState.trailGlowPoly.setLatLngs(trailCoords);
+        playbackState.trailCoords[playbackState.trailCoords.length - 1] = [lat, lng];
+      }
+
+      if (!playbackState.trailGlowPoly) {
+        playbackState.trailGlowPoly = L.polyline(playbackState.trailCoords, { color: '#16a34a', weight: 9, opacity: 0.35 }).addTo(playbackLayerGroup);
+      } else {
+        playbackState.trailGlowPoly.setLatLngs(playbackState.trailCoords);
       }
       if (!playbackState.trailPoly) {
-        playbackState.trailPoly = L.polyline(trailCoords, { color: '#4ade80', weight: 5, opacity: 1 }).addTo(playbackLayerGroup);
+        playbackState.trailPoly = L.polyline(playbackState.trailCoords, { color: '#4ade80', weight: 5, opacity: 1 }).addTo(playbackLayerGroup);
       } else {
-        playbackState.trailPoly.setLatLngs(trailCoords);
+        playbackState.trailPoly.setLatLngs(playbackState.trailCoords);
       }
 
-      if (panMap && !map.getBounds().pad(-0.15).contains([lat, lng])) {
-        map.panTo([lat, lng], { animate: true, duration: 0.3 });
+      if (panMap && !map.getBounds().pad(-0.18).contains([lat, lng])) {
+        map.panTo([lat, lng], { animate: true, duration: 0.25 });
       }
 
-      document.getElementById('playbackSlider').value = String(Math.round(clamped * 10));
-      const tStr = new Date(ts).toLocaleTimeString('vi-VN', { hour: '2-digit', minute: '2-digit', second: '2-digit' });
-      document.getElementById('playbackLiveInfo').textContent = `${tStr} • ${Math.round(spd)} km/h`;
+      // Throttle text & slider DOM writes to ~15fps while car glides at 60fps
+      const nowPerf = performance.now();
+      if (forceUi || nowPerf - playbackState.lastUiTs >= 65) {
+        playbackState.lastUiTs = nowPerf;
+        const spd = (Number(p0.speed_kmh) || 0) + ((Number(p1.speed_kmh) || 0) - (Number(p0.speed_kmh) || 0)) * frac;
+        const ts = p0.recorded_at + (p1.recorded_at - p0.recorded_at) * frac;
+        document.getElementById('playbackSlider').value = String(Math.round(clamped * 10));
+        const tStr = new Date(ts).toLocaleTimeString('vi-VN', { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+        document.getElementById('playbackLiveInfo').textContent = `${tStr} • ${Math.round(spd)} km/h`;
+      }
     }
 
     function startPlayback(fromBeginning = false) {
@@ -1317,10 +1488,12 @@
       routeLayerGroup.clearLayers();
       resetPlaybackUi(points.length >= 2);
       const km = ((Number(trip.distance_meters) || 0) / 1000).toFixed(2);
-      const durMin = Math.round(tripDurationMin(trip));
-      const endStr = trip.ended_at ? fmtTime(trip.ended_at) : 'Đang đi';
+      const durMin = Math.round(trip.isDayGroup ? trip.driving_minutes : tripDurationMin(trip));
+      const live = trip.isDayGroup ? trip.is_active : isTripLive(trip);
+      const endStr = live ? 'Đang đi' : (trip.ended_at ? fmtTime(trip.ended_at) : fmtTime(trip.started_at));
+      const legNote = trip.isDayGroup ? ` • ${trip.legs.length} chặng` : '';
       document.getElementById('selectedTripInfo').textContent =
-        `${trip.device_id} • ${fmtDate(trip.started_at)} (${fmtTime(trip.started_at)} – ${endStr}) • ${km} km`;
+        `${trip.device_id} • ${fmtDate(trip.started_at)} (${fmtTime(trip.started_at)} – ${endStr})${legNote} • ${km} km`;
 
       const analysis = analyzeTripStopsAndParks(trip, statsPoints);
       const avgSpeed = Number(trip.avg_speed_kmh) || (durMin > 0 ? ((Number(trip.distance_meters) || 0) / 1000) / (durMin / 60) : 0);
@@ -1438,13 +1611,19 @@
 
     async function deleteSelectedTrip() {
       if (!selectedTrip) return;
-      if (!confirm('Xóa chuyến đi này trên Cloud?')) return;
+      const msg = selectedTrip.isDayGroup
+        ? `Xóa toàn bộ ${selectedTrip.legs.length} chặng trong ngày ${fmtDate(selectedTrip.started_at)} trên Cloud?`
+        : 'Xóa chuyến đi này trên Cloud?';
+      if (!confirm(msg)) return;
       const cfg = getConfig();
-      const res = await fetch(`${cfg.url.replace(/\/$/, '')}/rest/v1/trips?id=eq.${encodeURIComponent(selectedTrip.id)}`, {
+      const ids = selectedTrip.isDayGroup ? selectedTrip.legs.map(l => l.id) : [selectedTrip.id];
+      const res = await fetch(`${cfg.url.replace(/\/$/, '')}/rest/v1/trips?id=in.(${encodeURIComponent(ids.join(','))})`, {
         method: 'DELETE', headers: headers(cfg)
       });
       if (res.ok) {
-        selectedTrip = null; selectedPoints = []; routeLayerGroup.clearLayers();
+        stopPlayback();
+        selectedTrip = null; selectedPoints = []; rawSelectedPoints = [];
+        routeLayerGroup.clearLayers(); playbackLayerGroup.clearLayers();
         document.getElementById('selectedTripInfo').textContent = 'Đã xóa chuyến đi';
         document.getElementById('btnDownloadGpx').disabled = true;
         document.getElementById('btnDeleteRemote').disabled = true;
@@ -1463,6 +1642,17 @@
     document.getElementById('btnDeleteRemote').onclick = deleteSelectedTrip;
     document.getElementById('filterDate').onchange = renderTrips;
     document.getElementById('filterDevice').oninput = renderTrips;
+
+    document.querySelectorAll('#viewModeTabs .view-mode-tab').forEach(tab => {
+      tab.onclick = () => {
+        document.querySelectorAll('#viewModeTabs .view-mode-tab').forEach(t => t.classList.remove('active'));
+        tab.classList.add('active');
+        viewMode = tab.dataset.mode;
+        selectedTrip = null;
+        stopPlayback();
+        renderTrips();
+      };
+    });
 
     document.querySelectorAll('#periodTabs .period-tab').forEach(tab => {
       tab.onclick = () => {
