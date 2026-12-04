@@ -757,27 +757,36 @@
       }
     }
 
-    // Filter out extreme single-point GPS spikes (>120m jump & immediate return or >200 km/h)
+    // Filter out low-accuracy 4G/Wi-Fi cell-tower fixes (>22m) and sharp 20m+ zig-zag spikes off-road
     function filterGpsOutliers(points) {
       if (points.length < 3) return points;
-      const clean = [points[0]];
-      for (let i = 1; i < points.length - 1; i++) {
-        const prev = clean[clean.length - 1];
-        const curr = points[i];
-        const next = points[i + 1];
-        const dPrev = haversineMeters(prev.lat, prev.lng, curr.lat, curr.lng);
-        const dNext = haversineMeters(curr.lat, curr.lng, next.lat, next.lng);
-        const dSkip = haversineMeters(prev.lat, prev.lng, next.lat, next.lng);
-        const dtPrev = Math.max(1, (curr.recorded_at - prev.recorded_at) / 1000);
-        const impliedKmh = (dPrev / dtPrev) * 3.6;
-        // Drop sudden triangle spike off-road or impossible speed spike
-        if ((dPrev > 120 && dNext > 120 && dSkip < Math.min(dPrev, dNext) * 0.65) || impliedKmh > 220) {
-          continue;
+      // 1. Drop inaccurate cell-tower points (>22m) if trip has plenty of accurate satellite fixes
+      const accurate = points.filter(p => !(Number(p.accuracy) > 22));
+      const base = accurate.length >= Math.max(3, points.length * 0.4) ? accurate : points;
+
+      // 2. Two-pass triangle zig-zag spike removal (catches 20m-60m sideways jumps off the road)
+      let current = base;
+      for (let pass = 0; pass < 2; pass++) {
+        if (current.length < 3) break;
+        const clean = [current[0]];
+        for (let i = 1; i < current.length - 1; i++) {
+          const prev = clean[clean.length - 1];
+          const curr = current[i];
+          const next = current[i + 1];
+          const dPrev = haversineMeters(prev.lat, prev.lng, curr.lat, curr.lng);
+          const dNext = haversineMeters(curr.lat, curr.lng, next.lat, next.lng);
+          const dSkip = haversineMeters(prev.lat, prev.lng, next.lat, next.lng);
+          const dtPrev = Math.max(1, (curr.recorded_at - prev.recorded_at) / 1000);
+          const impliedKmh = (dPrev / dtPrev) * 3.6;
+          if ((dPrev > 18 && dNext > 18 && dSkip < Math.min(dPrev, dNext) * 0.78) || impliedKmh > 180) {
+            continue;
+          }
+          clean.push(curr);
         }
-        clean.push(curr);
+        clean.push(current[current.length - 1]);
+        current = clean;
       }
-      clean.push(points[points.length - 1]);
-      return clean;
+      return current;
     }
 
     async function matchChunkWithOsrm(chunk) {
@@ -1788,8 +1797,9 @@
           );
           if (resPts.ok) {
             const newPts = await resPts.json();
-            if (newPts.length > 0) {
-              newPts.forEach(p => {
+            const cleanNew = newPts.filter(p => !(Number(p.accuracy) > 25));
+            if (cleanNew.length > 0) {
+              cleanNew.forEach(p => {
                 rawSelectedPoints.push(p);
                 selectedPoints.push(p);
                 cachedLatLngs.push([p.lat, p.lng]);
@@ -1797,7 +1807,7 @@
               if (baseRoutePoly) {
                 baseRoutePoly.setLatLngs(cachedLatLngs);
               }
-              glideLiveCarTo(newPts[newPts.length - 1]);
+              glideLiveCarTo(cleanNew[cleanNew.length - 1]);
             }
           }
         }
