@@ -435,7 +435,7 @@
       <button class="btn-amber desktop-only" id="btnOpenAnalytics">📊 Thống kê</button>
       <button class="btn-primary" id="btnRefresh">↻</button>
       <label style="font-size:12px;color:var(--muted);display:flex;align-items:center;gap:4px;cursor:pointer;">
-        <input type="checkbox" id="chkAutoRefresh" /> Live 5s
+        <input type="checkbox" id="chkAutoRefresh" checked /> 🔴 Live
       </label>
       <button class="btn-ghost" id="btnOpenSettings">⚙</button>
     </div>
@@ -1322,6 +1322,7 @@
 
     function resetPlaybackUi(enable) {
       stopPlayback();
+      clearLiveGlide();
       playbackLayerGroup.clearLayers();
       cachedLatLngs = selectedPoints.map(p => [p.lat, p.lng]);
       playbackState.progress = 0;
@@ -1684,18 +1685,138 @@
       drawRoute(selectedTrip, selectedPoints, rawSelectedPoints);
     };
 
-    document.getElementById('chkAutoRefresh').onchange = (e) => {
-      if (autoRefreshTimer) clearInterval(autoRefreshTimer);
-      if (e.target.checked) {
-        autoRefreshTimer = setInterval(async () => {
-          await loadTripsFromCloud();
-          if (selectedTrip) {
-            const updated = allTrips.find(t => t.id === selectedTrip.id);
-            if (updated) { selectedTrip = updated; await loadPointsForTrip(selectedTrip); }
-          }
-        }, 5000);
+    // --- Continuous Real-Time Live Tracking (1.5s incremental fetch + smooth SUV gliding) ---
+    let livePollInFlight = false;
+    let liveListTick = 0;
+    let liveGlideRaf = null;
+    let liveCarMarker = null;
+    let liveCarRotator = null;
+    let liveCarPos = null;
+    let liveCarBearing = 0;
+
+    function clearLiveGlide() {
+      if (liveGlideRaf) { cancelAnimationFrame(liveGlideRaf); liveGlideRaf = null; }
+      liveCarMarker = null;
+      liveCarRotator = null;
+      liveCarPos = null;
+    }
+
+    function glideLiveCarTo(newPt) {
+      const targetLat = newPt.lat, targetLng = newPt.lng;
+      const spd = Math.round(Number(newPt.speed_kmh) || 0);
+      const tStr = new Date(newPt.recorded_at).toLocaleTimeString('vi-VN', { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+      document.getElementById('playbackLiveInfo').textContent = `🔴 LIVE • ${tStr} • ${spd} km/h`;
+
+      if (!liveCarMarker) {
+        const icon = L.divIcon({
+          className: '',
+          html: `<div class="car-svg-wrap" id="liveStreamCarRotator" style="transform:rotate(${liveCarBearing}deg)">${buildWhite7SeaterSvg(0).replace(/^<div[^>]*>/, '').replace(/<\/div>$/, '')}</div>`,
+          iconSize: [44, 44],
+          iconAnchor: [22, 22]
+        });
+        liveCarMarker = L.marker([targetLat, targetLng], { icon, zIndexOffset: 1100 }).addTo(playbackLayerGroup);
+        liveCarRotator = document.getElementById('liveStreamCarRotator');
+        liveCarPos = { lat: targetLat, lng: targetLng };
+        return;
       }
-    };
+
+      const startPos = liveCarPos || { lat: targetLat, lng: targetLng };
+      const dist = haversineMeters(startPos.lat, startPos.lng, targetLat, targetLng);
+      const startBearing = liveCarBearing;
+      const targetBearing = dist > 2 ? calcBearing(startPos.lat, startPos.lng, targetLat, targetLng) : startBearing;
+
+      if (liveGlideRaf) cancelAnimationFrame(liveGlideRaf);
+      const startTs = performance.now();
+      const duration = 1250;
+
+      function step(now) {
+        const t = Math.min(1, (now - startTs) / duration);
+        const curLat = startPos.lat + (targetLat - startPos.lat) * t;
+        const curLng = startPos.lng + (targetLng - startPos.lng) * t;
+        liveCarBearing = lerpAngle(startBearing, targetBearing, t);
+        liveCarPos = { lat: curLat, lng: curLng };
+
+        if (liveCarMarker) liveCarMarker.setLatLng([curLat, curLng]);
+        if (!liveCarRotator) liveCarRotator = document.getElementById('liveStreamCarRotator');
+        if (liveCarRotator) liveCarRotator.style.transform = `rotate(${liveCarBearing.toFixed(1)}deg)`;
+
+        if (t < 1) {
+          liveGlideRaf = requestAnimationFrame(step);
+        } else {
+          liveGlideRaf = null;
+        }
+      }
+      liveGlideRaf = requestAnimationFrame(step);
+
+      if (!map.getBounds().pad(-0.18).contains([targetLat, targetLng])) {
+        map.panTo([targetLat, targetLng], { animate: true, duration: 0.4 });
+      }
+    }
+
+    async function pollLiveUpdates() {
+      if (livePollInFlight || playbackState.playing) return;
+      const cfg = getConfig();
+      if (!cfg.secret) return;
+      livePollInFlight = true;
+      try {
+        // Refresh trip list every 4 ticks (~6s) to detect newly started trips
+        liveListTick += 1;
+        if (liveListTick % 4 === 0) {
+          const resTrips = await fetch(`${cfg.url.replace(/\/$/, '')}/rest/v1/trips?select=*&order=started_at.desc&limit=1000`, {
+            headers: headers(cfg)
+          });
+          if (resTrips.ok) {
+            allTrips = await resTrips.json();
+            renderTrips();
+            if (selectedTrip) {
+              const items = viewMode === 'day' ? buildDayJourneys(filterTripsList()) : filterTripsList();
+              const updated = items.find(t => t.id === selectedTrip.id);
+              if (updated) selectedTrip = updated;
+            }
+          }
+        }
+
+        // Incremental point fetch for currently selected live trip (zero flicker!)
+        if (selectedTrip && (selectedTrip.isDayGroup ? selectedTrip.is_active : isTripLive(selectedTrip))) {
+          const lastTs = rawSelectedPoints.length > 0 ? rawSelectedPoints[rawSelectedPoints.length - 1].recorded_at : 0;
+          const idParam = selectedTrip.isDayGroup
+            ? `trip_id=in.(${encodeURIComponent(selectedTrip.legs.map(l => l.id).join(','))})`
+            : `trip_id=eq.${encodeURIComponent(selectedTrip.id)}`;
+          const resPts = await fetch(
+            `${cfg.url.replace(/\/$/, '')}/rest/v1/trip_points?${idParam}&recorded_at=gt.${lastTs}&select=*&order=recorded_at.asc`,
+            { headers: headers(cfg) }
+          );
+          if (resPts.ok) {
+            const newPts = await resPts.json();
+            if (newPts.length > 0) {
+              newPts.forEach(p => {
+                rawSelectedPoints.push(p);
+                selectedPoints.push(p);
+                cachedLatLngs.push([p.lat, p.lng]);
+              });
+              if (baseRoutePoly) {
+                baseRoutePoly.setLatLngs(cachedLatLngs);
+              }
+              glideLiveCarTo(newPts[newPts.length - 1]);
+            }
+          }
+        }
+      } catch {
+        // Silent retry on next tick
+      } finally {
+        livePollInFlight = false;
+      }
+    }
+
+    function startContinuousLiveLoop() {
+      if (autoRefreshTimer) clearInterval(autoRefreshTimer);
+      if (document.getElementById('chkAutoRefresh').checked) {
+        autoRefreshTimer = setInterval(pollLiveUpdates, 1500);
+      }
+    }
+
+    document.getElementById('chkAutoRefresh').onchange = startContinuousLiveLoop;
+    startContinuousLiveLoop();
 
     // Auth modal unlock
     async function unlockWithSecret() {
