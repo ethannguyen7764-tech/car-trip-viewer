@@ -791,7 +791,7 @@
 
     async function matchChunkWithOsrm(chunk) {
       const coords = chunk.map(p => `${p.lng.toFixed(6)},${p.lat.toFixed(6)}`).join(';');
-      const radiuses = chunk.map(() => '45').join(';');
+      const radiuses = chunk.map(() => '25').join(';');
       const endpoints = [
         `https://router.project-osrm.org/match/v1/driving/${coords}?overview=full&geometries=geojson&gaps=ignore&tidy=true&radiuses=${radiuses}`,
         `https://routing.openstreetmap.de/routed-car/match/v1/driving/${coords}?overview=full&geometries=geojson&gaps=ignore&tidy=true&radiuses=${radiuses}`
@@ -811,7 +811,12 @@
                 m.geometry.coordinates.forEach(c => out.push({ lat: c[1], lng: c[0] }));
               }
             });
-            if (out.length >= 2) return out;
+            // Safety guard: ensure OSRM didn't pull the track >28m off-course onto a wrong OSM road
+            if (out.length >= 2) {
+              const startDrift = haversineMeters(chunk[0].lat, chunk[0].lng, out[0].lat, out[0].lng);
+              const endDrift = haversineMeters(chunk[chunk.length - 1].lat, chunk[chunk.length - 1].lng, out[out.length - 1].lat, out[out.length - 1].lng);
+              if (startDrift <= 28 && endDrift <= 28) return out;
+            }
           }
         } catch {
           // Try next endpoint
@@ -840,7 +845,7 @@
         } else {
           if (segStart !== null) {
             const dur = (filtered[i - 1].recorded_at - filtered[segStart].recorded_at) / 1000;
-            if (dur >= 10) {
+            if (dur >= 30) {
               for (let k = segStart; k <= i - 1; k++) isParkedIdx[k] = true;
             }
             segStart = null;
@@ -849,7 +854,7 @@
       }
       if (segStart !== null) {
         const dur = (filtered[filtered.length - 1].recorded_at - filtered[segStart].recorded_at) / 1000;
-        if (dur >= 10) {
+        if (dur >= 30) {
           for (let k = segStart; k < filtered.length; k++) isParkedIdx[k] = true;
         }
       }
@@ -1148,6 +1153,9 @@
       });
     }
 
+    // Quy chuẩn Stop vs Park:
+    // - Điểm dừng xe (⏸): đứng yên >= 30 giây trong lúc KHÔNG tắt máy (dù lâu bao nhiêu cũng chỉ tính là dừng xe)
+    // - Điểm đỗ xe (🅿): CHỈ tính khi xe TẮT MÁY (kết thúc chặng trước -> nghỉ đến chặng sau)
     function analyzeTripStopsAndParks(trip, points) {
       let stopCount = 0, stopSec = 0, parkCount = 0, parkSec = 0;
       const stopEvents = [], parkEvents = [];
@@ -1158,11 +1166,9 @@
         const startPt = points[segStartIdx];
         const endPt = points[endIdx];
         const durSec = (endPt.recorded_at - startPt.recorded_at) / 1000;
-        if (durSec >= 180) {
-          parkCount += 1; parkSec += durSec;
-          parkEvents.push({ lat: startPt.lat, lng: startPt.lng, startMs: startPt.recorded_at, durSec });
-        } else if (durSec >= 10) {
-          stopCount += 1; stopSec += durSec;
+        if (durSec >= 30) {
+          stopCount += 1;
+          stopSec += durSec;
           stopEvents.push({ lat: startPt.lat, lng: startPt.lng, startMs: startPt.recorded_at, durSec });
         }
         segStartIdx = null;
@@ -1170,6 +1176,11 @@
 
       for (let i = 1; i < points.length; i++) {
         const p0 = points[i - 1], p1 = points[i];
+        // Do not merge across two different legs (engine-off gap is counted as a Park below!)
+        if (p0.trip_id && p1.trip_id && p0.trip_id !== p1.trip_id) {
+          flushSegment(i - 1);
+          continue;
+        }
         const dtSec = Math.max(0, (p1.recorded_at - p0.recorded_at) / 1000);
         const distM = haversineMeters(p0.lat, p0.lng, p1.lat, p1.lng);
         const derivedSpeed = dtSec > 0 ? (distM / dtSec) * 3.6 : 0;
@@ -1182,10 +1193,10 @@
       }
       if (segStartIdx !== null && points.length > 0) flushSegment(points.length - 1);
 
+      // Điểm đỗ xe (🅿): CHỈ tính khi xe đã tắt máy (khoảng nghỉ giữa các chặng >= 30 giây)
       if (trip.isDayGroup) {
-        // Count every parking interval between legs within this day
         (trip.betweenParks || []).forEach(pk => {
-          if (pk.durSec >= 60) {
+          if (pk.durSec >= 30) {
             parkCount += 1;
             parkSec += pk.durSec;
             const legPts = points.filter(p => p.trip_id === pk.afterLegId);
@@ -1201,7 +1212,7 @@
           .sort((a, b) => a.started_at - b.started_at)[0];
         if (nextTrip) {
           const gapSec = (nextTrip.started_at - trip.ended_at) / 1000;
-          if (gapSec >= 180 && gapSec <= 86400) {
+          if (gapSec >= 30 && gapSec <= 86400) {
             parkCount += 1; parkSec += gapSec;
             const lastPt = points[points.length - 1];
             if (lastPt) parkEvents.push({ lat: lastPt.lat, lng: lastPt.lng, startMs: trip.ended_at, durSec: gapSec, postTrip: true });
