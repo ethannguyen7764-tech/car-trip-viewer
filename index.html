@@ -897,11 +897,12 @@
           continue;
         }
 
-        // Downsample driving leg slightly (min 12m apart) for fast OSRM matching
+        // Adaptive downsampling so both short city trips (12m) and long 70km+ highway trips (45m) snap fast!
+        const minStepM = seg.pts.length > 1200 ? 45 : (seg.pts.length > 500 ? 25 : 12);
         const sampled = [seg.pts[0]];
         for (let i = 1; i < seg.pts.length - 1; i++) {
           const prev = sampled[sampled.length - 1];
-          if (haversineMeters(prev.lat, prev.lng, seg.pts[i].lat, seg.pts[i].lng) >= 12) {
+          if (haversineMeters(prev.lat, prev.lng, seg.pts[i].lat, seg.pts[i].lng) >= minStepM) {
             sampled.push(seg.pts[i]);
           }
         }
@@ -1024,6 +1025,30 @@
       return result.sort((a, b) => b.started_at - a.started_at);
     }
 
+    // Fetch ALL trip_points using Range pagination (bypasses Supabase's 1000-row default cap for long trips!)
+    async function fetchAllPointsPaginated(baseUrl, cfg) {
+      const PAGE = 1000;
+      const all = [];
+      let offset = 0;
+      while (true) {
+        const res = await fetch(baseUrl, {
+          headers: {
+            ...headers(cfg),
+            'Range-Unit': 'items',
+            'Range': `${offset}-${offset + PAGE - 1}`
+          }
+        });
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        const batch = await res.json();
+        if (!Array.isArray(batch) || batch.length === 0) break;
+        all.push(...batch);
+        if (batch.length < PAGE) break;
+        offset += PAGE;
+        if (offset >= 30000) break; // safety cap
+      }
+      return all;
+    }
+
     async function loadPointsForTrip(trip) {
       const cfg = getConfig();
       let url;
@@ -1033,13 +1058,11 @@
       } else {
         url = `${cfg.url.replace(/\/$/, '')}/rest/v1/trip_points?trip_id=eq.${encodeURIComponent(trip.id)}&select=*&order=recorded_at.asc`;
       }
-      const res = await fetch(url, { headers: headers(cfg) });
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      rawSelectedPoints = await res.json();
+      rawSelectedPoints = await fetchAllPointsPaginated(url, cfg);
       const useSnap = document.getElementById('chkSnapRoad').checked;
 
       if (useSnap && rawSelectedPoints.length >= 2) {
-        document.getElementById('playbackLiveInfo').textContent = '🛣 Đang căn đường...';
+        document.getElementById('playbackLiveInfo').textContent = `🛣 Đang căn đường (${rawSelectedPoints.length} điểm)...`;
         selectedPoints = await snapPointsToRoad(trip.id, rawSelectedPoints);
       } else {
         selectedPoints = filterGpsOutliers(rawSelectedPoints);
