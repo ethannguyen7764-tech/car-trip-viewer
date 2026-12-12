@@ -571,6 +571,7 @@
         <div class="analytics-tab active" data-group="week">Theo Tuần</div>
         <div class="analytics-tab" data-group="month">Theo Tháng</div>
         <div class="analytics-tab" data-group="year">Theo Năm</div>
+        <div class="analytics-tab" data-group="ignition">🔑 Nổ máy / Tắt máy</div>
       </div>
       <div class="analytics-summary" id="analyticsSummary"></div>
       <div class="analytics-list" id="analyticsList"></div>
@@ -1079,6 +1080,8 @@
       const yearStartMs = new Date(now.getFullYear(), 0, 1).getTime();
 
       return allTrips.filter(t => {
+        // Hide stationary ignition-only sessions (< 30m) from the driving route list (they appear in 🔑 Nổ máy / Tắt máy!)
+        if (!isTripLive(t) && (Number(t.distance_meters) || 0) < 30) return false;
         if (devVal && !(t.device_id || '').toLowerCase().includes(devVal)) return false;
         if (dateVal) {
           const d = new Date(t.started_at);
@@ -1581,8 +1584,55 @@
     }
 
     function renderAnalytics() {
+      const listEl = document.getElementById('analyticsList');
+
+      // Special tab: 🔑 Nhật ký Nổ máy / Tắt máy (includes both driving trips AND stationary engine-on/off!)
+      if (activeAnalyticsGroup === 'ignition') {
+        const sorted = allTrips.slice().sort((a, b) => b.started_at - a.started_at);
+        const totalStarts = sorted.length;
+        const stationaryStarts = sorted.filter(t => (Number(t.distance_meters) || 0) < 30).length;
+        const drivingStarts = totalStarts - stationaryStarts;
+        const totalOnMin = sorted.reduce((s, t) => s + tripDurationMin(t), 0);
+
+        document.getElementById('analyticsSummary').innerHTML = `
+          <div class="stat-card"><div class="stat-label">Tổng lần nổ máy</div><div class="stat-value">${totalStarts}</div></div>
+          <div class="stat-card"><div class="stat-label">Có di chuyển</div><div class="stat-value" style="color:var(--green);">${drivingStarts}</div></div>
+          <div class="stat-card"><div class="stat-label">Nổ máy tại chỗ</div><div class="stat-value" style="color:var(--amber);">${stationaryStarts}</div></div>
+          <div class="stat-card"><div class="stat-label">Tổng TG nổ máy</div><div class="stat-value">${fmtDuration(totalOnMin)}</div></div>
+        `;
+
+        if (sorted.length === 0) {
+          listEl.innerHTML = `<div style="color:var(--muted);padding:16px;text-align:center;">Chưa có dữ liệu nổ máy / tắt máy.</div>`;
+          return;
+        }
+        listEl.innerHTML = sorted.map(t => {
+          const live = isTripLive(t);
+          const distM = Number(t.distance_meters) || 0;
+          const isStationary = distM < 30;
+          const endStr = live ? 'Đang nổ máy' : fmtTime(t.ended_at || t.started_at);
+          const durSec = Math.max(1, ((live ? Date.now() : (t.ended_at || t.started_at)) - t.started_at) / 1000);
+          const badge = isStationary
+            ? `<span style="color:var(--amber);font-weight:700;">🔑 Nổ máy tại chỗ</span>`
+            : `<span style="color:var(--green);font-weight:700;">🚗 Di chuyển ${(distM / 1000).toFixed(2)} km</span>`;
+          return `
+            <div class="analytics-row">
+              <div class="analytics-row-head">
+                <span>${fmtDate(t.started_at)} • ${fmtTime(t.started_at)} – ${endStr}</span>
+                ${badge}
+              </div>
+              <div class="analytics-row-meta">
+                <span>⏱ Thời lượng: ${fmtSeconds(durSec)}</span>
+                <span>🚘 ${t.device_id}</span>
+              </div>
+            </div>
+          `;
+        }).join('');
+        return;
+      }
+
+      const drivingTrips = allTrips.filter(t => (Number(t.distance_meters) || 0) >= 30);
       const groups = new Map();
-      allTrips.forEach(t => {
+      drivingTrips.forEach(t => {
         const keyObj = activeAnalyticsGroup === 'week' ? getIsoWeekKey(t.started_at) :
           activeAnalyticsGroup === 'month' ? getMonthKey(t.started_at) : getYearKey(t.started_at);
         if (!groups.has(keyObj.sortKey)) {
@@ -1595,19 +1645,18 @@
         g.maxSpeed = Math.max(g.maxSpeed, Number(t.max_speed_kmh) || 0);
       });
       const rows = Array.from(groups.values()).sort((a, b) => b.sortKey.localeCompare(a.sortKey));
-      const totalKm = allTrips.reduce((s, t) => s + (Number(t.distance_meters) || 0) / 1000, 0);
-      const totalMin = allTrips.reduce((s, t) => s + tripDurationMin(t), 0);
+      const totalKm = drivingTrips.reduce((s, t) => s + (Number(t.distance_meters) || 0) / 1000, 0);
+      const totalMin = drivingTrips.reduce((s, t) => s + tripDurationMin(t), 0);
       const avgSpdAll = totalMin > 0 ? totalKm / (totalMin / 60) : 0;
-      const maxSpd = allTrips.reduce((m, t) => Math.max(m, Number(t.max_speed_kmh) || 0), 0);
+      const maxSpd = drivingTrips.reduce((m, t) => Math.max(m, Number(t.max_speed_kmh) || 0), 0);
 
       document.getElementById('analyticsSummary').innerHTML = `
-        <div class="stat-card"><div class="stat-label">Tổng chuyến</div><div class="stat-value">${allTrips.length}</div></div>
+        <div class="stat-card"><div class="stat-label">Tổng chuyến</div><div class="stat-value">${drivingTrips.length}</div></div>
         <div class="stat-card"><div class="stat-label">Tổng quãng đường</div><div class="stat-value">${totalKm.toFixed(1)} km</div></div>
         <div class="stat-card"><div class="stat-label">Tốc độ TB</div><div class="stat-value">${Math.round(avgSpdAll)} km/h</div></div>
-        <div class="stat-card"><div class="stat-label">Tốc độ tối đa</div><div class="stat-value">${Math.round(maxSpd)} km/h</div></div>
+        <div class="stat-card"><div class="stat-label">Tổng lần nổ máy</div><div class="stat-value" style="color:var(--amber);">${allTrips.length}</div></div>
       `;
 
-      const listEl = document.getElementById('analyticsList');
       if (rows.length === 0) {
         listEl.innerHTML = `<div style="color:var(--muted);padding:16px;text-align:center;">Chưa có dữ liệu thống kê.</div>`;
         return;
