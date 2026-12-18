@@ -1210,8 +1210,19 @@
         }
         const dtSec = Math.max(0, (p1.recorded_at - p0.recorded_at) / 1000);
         const distM = haversineMeters(p0.lat, p0.lng, p1.lat, p1.lng);
+
+        // Engine-off / ACC-sleep detection inside a single trip:
+        // When the car turns off, the head unit freezes GPS completely, creating a >=90s single-step gap at the same spot (<120m).
+        if (dtSec >= 90 && distM < 120) {
+          flushSegment(i - 1);
+          parkCount += 1;
+          parkSec += dtSec;
+          parkEvents.push({ lat: p0.lat, lng: p0.lng, startMs: p0.recorded_at, endMs: p1.recorded_at, durSec: dtSec, postTrip: false });
+          continue;
+        }
+
         const derivedSpeed = dtSec > 0 ? (distM / dtSec) * 3.6 : 0;
-        const isStationary = ((Number(p1.speed_kmh) || 0) < 2.5 && derivedSpeed < 2.5) || (distM < 12 && dtSec >= 10);
+        const isStationary = ((Number(p1.speed_kmh) || 0) < 2.5 && derivedSpeed < 2.5) || (distM < 25 && dtSec >= 30);
         if (isStationary) {
           if (segStartIdx === null) segStartIdx = i - 1;
         } else {
@@ -1565,8 +1576,9 @@
           .addTo(routeLayerGroup);
       });
       analysis.parkEvents.forEach((ev, idx) => {
+        const timeRange = ev.endMs ? `${fmtTime(ev.startMs)} – ${fmtTime(ev.endMs)}` : `Lúc ${fmtTime(ev.startMs)}`;
         L.marker([ev.lat, ev.lng], { icon: createParkPinIcon(), zIndexOffset: 500 })
-          .bindPopup(`<b>🅿 Đỗ xe #${idx + 1}</b>${ev.postTrip ? ' (sau chuyến)' : ''}<br>Lúc ${fmtTime(ev.startMs)} • ${fmtSeconds(ev.durSec)}`)
+          .bindPopup(`<b>🅿 Đỗ xe (tắt máy) #${idx + 1}</b>${ev.postTrip ? ' (sau chuyến)' : ''}<br>${timeRange} • Đỗ ${fmtSeconds(ev.durSec)}`)
           .addTo(routeLayerGroup);
       });
 
